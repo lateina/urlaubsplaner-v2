@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Check, X, Trash2, FileText, Clock, User, Calendar as CalendarIcon, MessageSquare, ShieldCheck, Search, Mail, AlertTriangle } from 'lucide-react';
+import { Check, X, Trash2, FileText, Clock, User, Calendar as CalendarIcon, MessageSquare, ShieldCheck, ShieldAlert, Search, Mail, AlertTriangle } from 'lucide-react';
 import { generateAndDownloadPDF } from '../../utils/pdfGenerator';
 import { getLastNameSortKey, getRepresentativeIdForDate, isFoaOrOaInPneumo, getSimultaneousRepresentationWarnings, isLoaAutoAdminSupervisor } from '../../utils/calendarUtils';
 import EditRepresentativesModal from './EditRepresentativesModal';
+import Modal from '../UI/Modal';
 
 
 const RequestsView = ({ 
@@ -29,6 +30,7 @@ const RequestsView = ({
   const [editDateStart, setEditDateStart] = useState('');
   const [editDateEnd, setEditDateEnd] = useState('');
   const [repModalReq, setRepModalReq] = useState(null);
+  const [deleteConfirmReq, setDeleteConfirmReq] = useState(null);
 
   // Initialize subTab correctly for admins and Oberärzte
   React.useEffect(() => {
@@ -687,8 +689,18 @@ const RequestsView = ({
               </button>
             )
           ) : (
-            (perms.canDeleteRequests || (currentUser?.id === 'sekretariat' && req.empId === 'maier')) && (
-              <button className="btn-delete" onClick={() => { if(confirm('Antrag wirklich in den Papierkorb verschieben?')) onDelete(req.id); }}>
+            (perms.canDeleteRequests || (currentUser?.id === 'sekretariat' && req.empId === 'maier') || (perms.canSelfManageOwnAbsences && req.empId === currentUser?.id)) && (
+              <button
+                className="btn-delete"
+                title="Eintrag löschen"
+                onClick={() => {
+                  if (perms.canSelfManageOwnAbsences && req.empId === currentUser?.id) {
+                    setDeleteConfirmReq(req);
+                  } else if (confirm('Antrag wirklich in den Papierkorb verschieben?')) {
+                    onDelete(req.id);
+                  }
+                }}
+              >
                 <Trash2 size={16} />
               </button>
             )
@@ -825,6 +837,127 @@ const RequestsView = ({
           setRepModalReq(null);
         }}
       />
+
+      <Modal
+        isOpen={!!deleteConfirmReq}
+        onClose={() => setDeleteConfirmReq(null)}
+        title="Eigene Abwesenheit wirklich löschen?"
+        cardClassName="safety-modal-card"
+        overlayStyle={{
+          background: 'rgba(15, 23, 42, 0.45)',
+          backdropFilter: 'blur(4px)'
+        }}
+      >
+        {deleteConfirmReq && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                padding: '10px 14px',
+                borderRadius: 12,
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, color: '#0f172a', fontSize: '0.92rem' }}>
+                <ShieldAlert size={18} color="#dc2626" />
+                <span>{getEmpName(deleteConfirmReq.empId)}</span>
+              </div>
+              <span
+                style={{
+                  fontSize: '0.72rem',
+                  fontWeight: 700,
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  background: '#fee2e2',
+                  color: '#991b1b',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                Nur eigene Abwesenheit
+              </span>
+            </div>
+
+            <div
+              style={{
+                padding: '14px 16px',
+                borderRadius: 14,
+                background: '#fef2f2',
+                border: '1.5px solid #ef4444',
+                color: '#7f1d1d',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 800, fontSize: '0.92rem' }}>
+                <CalendarIcon size={16} color="#dc2626" />
+                <span>{formatDateRange(deleteConfirmReq.dates)}</span>
+              </div>
+              <div style={{ fontSize: '0.84rem', fontWeight: 600 }}>
+                {typeLabel[deleteConfirmReq.type] || deleteConfirmReq.type}
+                {deleteConfirmReq.text ? ` (${deleteConfirmReq.text})` : ''} •{' '}
+                {(deleteConfirmReq.dates || []).length} Tag{(deleteConfirmReq.dates || []).length === 1 ? '' : 'e'}
+              </div>
+            </div>
+
+            <div style={{ fontSize: '0.8rem', color: '#475569', lineHeight: 1.45 }}>
+              Sicherheitsabfrage: Dieser Eintrag und die zugehörigen Tage werden aus Ihrem Kalender entfernt. Andere
+              Mitarbeiter sind nicht betroffen.
+            </div>
+
+            <div style={{ display: 'flex', gap: 12, marginTop: 4 }}>
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmReq(null)}
+                style={{
+                  flex: 1,
+                  padding: '13px 16px',
+                  borderRadius: 14,
+                  border: '1.5px solid #cbd5e1',
+                  background: '#f1f5f9',
+                  color: '#0f172a',
+                  fontWeight: 700,
+                  fontSize: '0.98rem',
+                  cursor: 'pointer'
+                }}
+              >
+                Abbrechen
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const idToDelete = deleteConfirmReq.id;
+                  setDeleteConfirmReq(null);
+                  onDelete(idToDelete);
+                }}
+                style={{
+                  flex: 1.6,
+                  padding: '13px 16px',
+                  borderRadius: 14,
+                  border: 'none',
+                  background: '#dc2626',
+                  color: 'white',
+                  fontWeight: 800,
+                  fontSize: '0.98rem',
+                  cursor: 'pointer',
+                  boxShadow: '0 4px 14px rgba(220, 38, 38, 0.3)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8
+                }}
+              >
+                <Trash2 size={17} />
+                <span>Ja, endgültig löschen</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

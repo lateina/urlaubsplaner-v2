@@ -18,6 +18,8 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
   });
 
   const isSekretariat = currentUser?.id === 'sekretariat';
+  const isMaierSelf = currentUser?.id === 'maier';
+  const canEnterDirectlyEffective = Boolean(perms.canEnterDirectly || isMaierSelf);
   const isWishMode = !isSekretariat && entryMode === 'wish';
   const effectiveEmpId = isSekretariat ? 'maier' : (formData.employeeId || currentUser?.id || '');
 
@@ -408,7 +410,7 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
     }
     
     // Determine if this is a direct entry or a request
-    const isDirect = perms.canEnterDirectly;
+    const isDirect = canEnterDirectlyEffective;
     const isOptional = !isVertreterRequired;
 
     if (!isDirect && !isOptional && !formData.vertreterId) {
@@ -564,7 +566,7 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
       request.stamps.vertreter = {
         at: new Date().toISOString(),
         uid: currentUser.id,
-        name: currentUser.stampAlias || currentUser.name,
+        name: (!formData.vertreterId && isMaier) ? 'Kein Vertreter nötig' : (currentUser.stampAlias || currentUser.name),
         isAuto: true
       };
       request.stamps.admin = {
@@ -600,7 +602,7 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
     <Modal
       isOpen={isOpen}
       onClose={() => { setEntryMode('standard'); onClose(); }}
-      title={isWishMode ? "Urlaubswunsch / Vorplanung" : (isSekretariat ? "Abwesenheit für Prof. Maier eintragen" : (perms.canEnterDirectly ? "Abwesenheit eintragen (Direkt)" : "Abwesenheit beantragen"))}
+      title={isWishMode ? "Urlaubswunsch / Vorplanung" : (isSekretariat ? "Abwesenheit für Prof. Maier eintragen" : (isMaierSelf ? "Eigene Abwesenheit eintragen" : (perms.canEnterDirectly ? "Abwesenheit eintragen (Direkt)" : "Abwesenheit beantragen")))}
     >
       <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 20, maxWidth: 420, margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
 
@@ -624,7 +626,7 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
                   transition: 'all 0.15s ease'
                 }}
               >
-                {perms.canEnterDirectly ? 'Fest eintragen' : 'Verbindlicher Antrag'}
+                {canEnterDirectlyEffective ? 'Fest eintragen' : 'Verbindlicher Antrag'}
               </button>
               <button
                 type="button"
@@ -986,7 +988,7 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
         <div style={{ display: 'flex', gap: 12, marginTop: 10 }}>
           <button type="button" onClick={() => { setEntryMode('standard'); onClose(); }} style={{ flex: 1, padding: '14px', borderRadius: 14, border: '1px solid rgba(0,0,0,0.2)', background: '#f1f5f9', color: '#000000', fontWeight: 600, fontSize: '1.1rem', cursor: 'pointer' }}>Abbrechen</button>
           <button type="submit" style={{ flex: 2, padding: '14px', borderRadius: 14, border: 'none', background: isWishMode ? '#0284c7' : 'var(--primary)', color: 'white', fontWeight: 700, fontSize: '1.1rem', cursor: 'pointer', boxShadow: '0 4px 15px rgba(0,0,0,0.2)' }}>
-            {isWishMode ? 'Urlaubswunsch speichern' : (isSekretariat ? 'Abwesenheit eintragen' : (perms.canEnterDirectly ? 'Direkt Speichern' : 'Antrag stellen'))}
+            {isWishMode ? 'Urlaubswunsch speichern' : (isSekretariat ? 'Abwesenheit eintragen' : (isMaierSelf ? 'Direkt eintragen' : (perms.canEnterDirectly ? 'Direkt Speichern' : 'Antrag stellen')))}
           </button>
         </div>
       </form>

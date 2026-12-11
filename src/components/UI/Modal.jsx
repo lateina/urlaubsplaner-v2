@@ -1,6 +1,17 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 
-const Modal = ({ isOpen, onClose, title, children }) => {
+const Modal = ({ isOpen, onClose, title, children, overlayStyle = {}, cardStyle = {}, cardClassName = '' }) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && onClose) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
@@ -10,13 +21,14 @@ const Modal = ({ isOpen, onClose, title, children }) => {
         position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
         background: 'transparent', 
         display: 'flex', alignItems: 'center', justifyContent: 'center',
-        zIndex: 100000, padding: 20
+        zIndex: 100000, padding: 20,
+        ...overlayStyle
       }}
     >
 
       <div 
         onClick={(e) => e.stopPropagation()}
-        className="glass modal-card" 
+        className={`glass modal-card ${cardClassName}`.trim()} 
         style={{
           background: 'rgba(255, 255, 255, 0.05)',
 
@@ -30,7 +42,8 @@ const Modal = ({ isOpen, onClose, title, children }) => {
         flexDirection: 'column',
         backdropFilter: 'blur(30px)', // High blur ONLY inside the modal
         border: 'none',
-        position: 'relative'
+        position: 'relative',
+        ...cardStyle
       }}>
         <div style={{
           padding: '24px 28px',
@@ -41,7 +54,7 @@ const Modal = ({ isOpen, onClose, title, children }) => {
           background: 'rgba(255, 255, 255, 0.1)'
         }}>
           <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 900, letterSpacing: '-0.02em', color: '#000000', textShadow: '0 1px 2px rgba(255,255,255,0.5)' }}>{title}</h3>
-          <button onClick={onClose} style={{ border: 'none', background: 'none', fontSize: '1.5rem', cursor: 'pointer', color: '#000000', display: 'flex', fontWeight: 900 }}>&times;</button>
+          <button onClick={onClose} aria-label="Schließen" style={{ border: 'none', background: 'none', fontSize: '1.5rem', cursor: 'pointer', color: '#000000', display: 'flex', fontWeight: 900 }}>&times;</button>
         </div>
         <div style={{ padding: 28, overflowY: 'auto', overflowX: 'hidden', maxHeight: '90vh', background: 'transparent' }}>
           {children}

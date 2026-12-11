@@ -853,11 +853,67 @@ const App = () => {
   };
 
   const getEmployeeProfileType = (empId, currentEmployees) => {
+    if (empId === 'maier') return 'oa';
     const list = currentEmployees || appData.fullEmployeeList || appData.employees || [];
     const emp = list.find(e => e.id === empId);
     if (!emp) return planerType;
     const isFOA = Array.isArray(emp.groups) && emp.groups.includes('skill_funktionsoberarzt');
     return (emp.role === 'Oberarzt' || emp.isOberarzt === true || isFOA) ? 'oa' : 'ass';
+  };
+
+  const trimOverlappingRequestsForEmployee = (empId, dateSet, currentRequests = [], excludeReqId = null) => {
+    const requestsToSave = [];
+    const requestIdsToDelete = [];
+    const nextRequests = [];
+
+    currentRequests.forEach((req) => {
+      if (
+        !req ||
+        req.empId !== empId ||
+        (excludeReqId && String(req.id) === String(excludeReqId)) ||
+        req.status === 'rejected' ||
+        req.status === 'deleted' ||
+        !Array.isArray(req.dates) ||
+        !req.dates.some((d) => dateSet.has(d))
+      ) {
+        nextRequests.push(req);
+        return;
+      }
+
+      const remainingDates = req.dates.filter((d) => !dateSet.has(d));
+      if (remainingDates.length === 0) {
+        requestIdsToDelete.push(req.id);
+        return;
+      }
+
+      const cloned = {
+        ...req,
+        dates: remainingDates
+      };
+
+      if (Array.isArray(req.substitutes)) {
+        cloned.substitutes = req.substitutes
+          .map((sub) => {
+            if (Array.isArray(sub.dates)) {
+              const kept = sub.dates.filter((d) => !dateSet.has(d)).sort();
+              if (kept.length === 0) return null;
+              return { ...sub, dates: kept, from: kept[0], to: kept[kept.length - 1] };
+            }
+            if (sub.from && sub.to) {
+              const kept = remainingDates.filter((d) => d >= sub.from && d <= sub.to);
+              if (kept.length === 0) return null;
+              return { ...sub, from: kept[0], to: kept[kept.length - 1] };
+            }
+            return sub;
+          })
+          .filter(Boolean);
+      }
+
+      requestsToSave.push(cloned);
+      nextRequests.push(cloned);
+    });
+
+    return { nextRequests, requestsToSave, requestIdsToDelete };
   };
 
 
@@ -1187,8 +1243,179 @@ const App = () => {
     }
   };
 
+  // Dedicated strictly self-scoped handlers for Prof. Maier (only his own absences)
+  const handleSelfSaveOwnAbsence = async ({ dates = [], type = 'U', remarks = '', isWish = false }) => {
+    if (auth.user?.id !== 'maier') return;
+
+    const empId = 'maier';
+    const uniqueDates = [...new Set(dates)].filter(Boolean).sort();
+    if (uniqueDates.length === 0) return;
+
+    if (isWish) {
+      await handleSaveWish({
+        employeeId: empId,
+        startDate: uniqueDates[0],
+        endDate: uniqueDates[uniqueDates.length - 1],
+        dates: uniqueDates,
+        type,
+        remarks
+      });
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const targetType = getEmployeeProfileType(empId);
+      const nowIso = new Date().toISOString();
+      const entryUid = `self_maier_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+      const upserts = {};
+      uniqueDates.forEach((d) => {
+        upserts[d] = {
+          type,
+          text: remarks || '',
+          vertreter: 'Kein Vertreter nötig',
+          vertreterId: null,
+          status: 'confirmed',
+          uid: entryUid,
+          updatedAt: nowIso
+        };
+      });
+
+      const dateSet = new Set(uniqueDates);
+      const { nextRequests, requestsToSave, requestIdsToDelete } = trimOverlappingRequestsForEmployee(
+        empId,
+        dateSet,
+        appData.requests
+      );
+
+      const [mergedEmpDates] = await Promise.all([
+        firestoreService.patchAbsence(targetType, empId, upserts, []),
+        ...requestsToSave.map((r) => firestoreService.saveRequest(r.planerType || targetType, r)),
+        ...requestIdsToDelete.map((reqId) => firestoreService.deleteRequest(reqId))
+      ]);
+
+      setAppData((prev) => {
+        const nextAbsences = { ...prev.absences, [empId]: mergedEmpDates };
+        const updatedStats = updateVacationStats(nextAbsences, prev.employees, prev.vacationStats, nextRequests);
+        firestoreService.saveConfig({ vacationStats: updatedStats }).catch((e) => console.error('Self save stats failed:', e));
+        return {
+          ...prev,
+          absences: nextAbsences,
+          requests: nextRequests,
+          vacationStats: updatedStats
+        };
+      });
+
+      const targetEmp = appData.fullEmployeeList.find((e) => e.id === empId) || appData.employees.find((e) => e.id === empId);
+      auditService.logEvent({
+        actor: {
+          uid: empId,
+          name: targetEmp?.name || auth.user?.name || 'Prof. Dr. Lars Maier',
+          role: targetEmp?.role || auth.user?.role || 'Chefarzt',
+          planerType
+        },
+        action: AUDIT_ACTIONS.CALENDAR_ABSENCE_SAVE,
+        actionLabel: `Eigene Abwesenheit eingetragen (${type}, ${uniqueDates.length} Tag(e))`,
+        target: {
+          empId,
+          empName: targetEmp?.name || 'Prof. Dr. Lars Maier',
+          dates: uniqueDates,
+          period:
+            uniqueDates.length === 1
+              ? uniqueDates[0]
+              : `${uniqueDates[0]} bis ${uniqueDates[uniqueDates.length - 1]}`
+        },
+        details: { type, remarks: remarks || '', selfManaged: true }
+      });
+
+      toast.success(
+        uniqueDates.length === 1
+          ? 'Abwesenheit erfolgreich eingetragen'
+          : `${uniqueDates.length} Tage erfolgreich eingetragen`,
+        { position: 'bottom-center', duration: 2500 }
+      );
+    } catch (err) {
+      console.error('[Self Save Absence Error]:', err);
+      alert(`Speichern fehlgeschlagen! (${err.message})`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSelfDeleteOwnAbsence = async ({ dates = [] }) => {
+    if (auth.user?.id !== 'maier') return;
+
+    const empId = 'maier';
+    const uniqueDates = [...new Set(dates)].filter(Boolean).sort();
+    if (uniqueDates.length === 0) return;
+
+    setIsSaving(true);
+    try {
+      const targetType = getEmployeeProfileType(empId);
+      const dateSet = new Set(uniqueDates);
+      const { nextRequests, requestsToSave, requestIdsToDelete } = trimOverlappingRequestsForEmployee(
+        empId,
+        dateSet,
+        appData.requests
+      );
+
+      const [mergedEmpDates] = await Promise.all([
+        firestoreService.patchAbsence(targetType, empId, {}, uniqueDates),
+        ...requestsToSave.map((r) => firestoreService.saveRequest(r.planerType || targetType, r)),
+        ...requestIdsToDelete.map((reqId) => firestoreService.deleteRequest(reqId))
+      ]);
+
+      setAppData((prev) => {
+        const nextAbsences = { ...prev.absences, [empId]: mergedEmpDates };
+        const updatedStats = updateVacationStats(nextAbsences, prev.employees, prev.vacationStats, nextRequests);
+        firestoreService.saveConfig({ vacationStats: updatedStats }).catch((e) => console.error('Self delete stats failed:', e));
+        return {
+          ...prev,
+          absences: nextAbsences,
+          requests: nextRequests,
+          vacationStats: updatedStats
+        };
+      });
+
+      const targetEmp = appData.fullEmployeeList.find((e) => e.id === empId) || appData.employees.find((e) => e.id === empId);
+      auditService.logEvent({
+        actor: {
+          uid: empId,
+          name: targetEmp?.name || auth.user?.name || 'Prof. Dr. Lars Maier',
+          role: targetEmp?.role || auth.user?.role || 'Chefarzt',
+          planerType
+        },
+        action: AUDIT_ACTIONS.CALENDAR_ABSENCE_DELETE,
+        actionLabel: `Eigene Abwesenheit gelöscht (${uniqueDates.length} Tag(e))`,
+        target: {
+          empId,
+          empName: targetEmp?.name || 'Prof. Dr. Lars Maier',
+          dates: uniqueDates,
+          period:
+            uniqueDates.length === 1
+              ? uniqueDates[0]
+              : `${uniqueDates[0]} bis ${uniqueDates[uniqueDates.length - 1]}`
+        },
+        details: { count: uniqueDates.length, selfManaged: true }
+      });
+
+      toast.success(
+        uniqueDates.length === 1
+          ? 'Abwesenheit erfolgreich gelöscht'
+          : `${uniqueDates.length} Tage erfolgreich gelöscht`,
+        { position: 'bottom-center', duration: 2500 }
+      );
+    } catch (err) {
+      console.error('[Self Delete Absence Error]:', err);
+      alert(`Löschen fehlgeschlagen! (${err.message})`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
 
   const handleSubmitRequest = async (request) => {
+    if (auth.user?.id === 'maier' && request.empId !== 'maier') return;
     if (isAdmin) pushToUndoStack('Urlaubsanfrage');
     
     setIsLoading(true);
@@ -1207,8 +1434,9 @@ const App = () => {
       // 2. Save ONLY the individual request to Firestore
       await firestoreService.saveRequest(type, savedRequest);
 
-      // 3. Handle absences if pre-approved (Admin direct entry)
+      // 3. Handle absences if pre-approved (Admin or Prof. Maier direct entry)
       let updatedAbsences = appData.absences;
+      let baseRequests = appData.requests;
       if (savedRequest.status === 'approved') {
         const upserts = {};
         const nowIso = new Date().toISOString();
@@ -1223,12 +1451,31 @@ const App = () => {
             updatedAt: nowIso
           };
         });
-        const mergedEmpDates = await firestoreService.patchAbsence(type, savedRequest.empId, upserts, []);
+
+        let trimSaves = [];
+        let trimDeletes = [];
+        if (auth.user?.id === 'maier' && savedRequest.empId === 'maier') {
+          const trimmed = trimOverlappingRequestsForEmployee(
+            'maier',
+            new Set(savedRequest.dates || []),
+            appData.requests,
+            reqId
+          );
+          baseRequests = trimmed.nextRequests;
+          trimSaves = trimmed.requestsToSave;
+          trimDeletes = trimmed.requestIdsToDelete;
+        }
+
+        const [mergedEmpDates] = await Promise.all([
+          firestoreService.patchAbsence(type, savedRequest.empId, upserts, []),
+          ...trimSaves.map((r) => firestoreService.saveRequest(r.planerType || type, r)),
+          ...trimDeletes.map((oldReqId) => firestoreService.deleteRequest(oldReqId))
+        ]);
         updatedAbsences = { ...appData.absences, [savedRequest.empId]: mergedEmpDates };
       }
 
       // 4. Update the requests list locally in state
-      const updatedRequests = [...appData.requests];
+      const updatedRequests = [...baseRequests];
       const existingReqIndex = updatedRequests.findIndex(r => r.id === reqId);
       if (existingReqIndex !== -1) {
         updatedRequests[existingReqIndex] = savedRequest;
@@ -1245,7 +1492,7 @@ const App = () => {
         vacationStats: updatedStats
       }));
 
-      // 5. If it was an admin pre-approving, trigger background JSONBin sync
+      // 5. If it was an admin or Prof. Maier pre-approving, update config stats and audit log
       if (savedRequest.status === 'approved') {
         const nextAppData = {
           ...appData,
@@ -1254,6 +1501,29 @@ const App = () => {
           vacationStats: updatedStats
         };
         firestoreService.saveConfig({ vacationStats: nextAppData.vacationStats }).catch(e => console.error("Background config save failed:", e));
+
+        if (auth.user?.id === 'maier' && savedRequest.empId === 'maier') {
+          const targetEmp = appData.fullEmployeeList.find(e => e.id === 'maier') || appData.employees.find(e => e.id === 'maier');
+          const sortedDates = [...(savedRequest.dates || [])].sort();
+          auditService.logEvent({
+            actor: {
+              uid: 'maier',
+              name: targetEmp?.name || auth.user?.name || 'Prof. Dr. Lars Maier',
+              role: targetEmp?.role || auth.user?.role || 'Chefarzt',
+              planerType
+            },
+            action: AUDIT_ACTIONS.CALENDAR_ABSENCE_SAVE,
+            actionLabel: `Eigene Abwesenheit eingetragen (${savedRequest.type}, ${sortedDates.length} Tag(e))`,
+            target: {
+              empId: 'maier',
+              empName: targetEmp?.name || 'Prof. Dr. Lars Maier',
+              dates: sortedDates,
+              period: sortedDates.length === 1 ? sortedDates[0] : `${sortedDates[0]} bis ${sortedDates[sortedDates.length - 1]}`
+            },
+            details: { type: savedRequest.type, remarks: savedRequest.text || '', requestId: reqId, selfManaged: true }
+          });
+          toast.success('Abwesenheit erfolgreich eingetragen', { position: 'bottom-center', duration: 2500 });
+        }
       }
 
     } catch (err) {
@@ -1497,8 +1767,14 @@ const App = () => {
   };
 
   const handleDeleteRequest = async (reqId) => {
-    if (!isAdmin) return;
+    const targetReq = appData.requests.find(r => r.id === reqId);
+    if (!targetReq) return;
+    const canDeleteOwnAsMaier = isMaier && targetReq.empId === 'maier';
+    if (!isAdmin && !canDeleteOwnAsMaier) return;
     await handleUpdateRequest(reqId, { status: 'deleted' });
+    if (canDeleteOwnAsMaier) {
+      toast.success('Abwesenheit erfolgreich gelöscht', { position: 'bottom-center', duration: 2500 });
+    }
   };
 
   const handleUpdateRequest = async (reqId, updates) => {
@@ -1680,6 +1956,7 @@ const App = () => {
         let newStats = prev.vacationStats;
         if (nextAbsences !== prev.absences) {
            newStats = updateVacationStats(nextAbsences, prev.employees, prev.vacationStats, newRequests);
+           firestoreService.saveConfig({ vacationStats: newStats }).catch(e => console.error("Update stats save failed:", e));
         }
 
         return { ...prev, requests: newRequests, absences: nextAbsences, vacationStats: newStats };
@@ -1880,6 +2157,7 @@ const App = () => {
   const isFullAdmin = auth.user?.id === 'admin';
   const isSekretariat = auth.user?.id === 'sekretariat';
   const isSpokesperson = auth.user?.id === 'assistentensprecher' || auth.user?.role === 'assistentensprecher';
+  const isMaier = auth.user?.id === 'maier';
   const isOA = auth.user?.role === 'Oberarzt' || auth.user?.isOberarzt === true || (Array.isArray(auth.user?.groups) && auth.user?.groups.includes('skill_funktionsoberarzt'));
   const isAdmin = isFullAdmin || isSekretariat || isSpokesperson;
   const isCalendarAdmin = isFullAdmin || isSekretariat;
@@ -1894,6 +2172,7 @@ const App = () => {
     canICalExport: isFullAdmin || isSekretariat,
     canEnterDirectly: isFullAdmin,
     canDeleteAbsences: isFullAdmin,
+    canSelfManageOwnAbsences: isMaier,
     canSwitchPlaner: isFullAdmin || isSekretariat || isOA,
     forcePlanerAss: isSpokesperson,
     canEditSpecialAccounts: isFullAdmin,
@@ -2007,6 +2286,8 @@ const App = () => {
             onSaveAbsences={handleSaveAbsence}
             onSaveWish={handleSaveWish}
             onDeleteOwnWish={handleDeleteOwnWish}
+            onSelfSaveOwnAbsence={handleSelfSaveOwnAbsence}
+            onSelfDeleteOwnAbsence={handleSelfDeleteOwnAbsence}
             onSubmitRequest={handleSubmitRequest}
             isAdmin={isAdmin}
             currentUser={resolvedUser}

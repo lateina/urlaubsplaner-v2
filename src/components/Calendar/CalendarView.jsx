@@ -1,9 +1,10 @@
 import React, { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { generateCalendarDays } from '../../data/mockData';
-import { Plus, ArrowDown } from 'lucide-react';
+import { Plus, ArrowDown, ShieldCheck } from 'lucide-react';
 import TimeNavigation from './TimeNavigation';
 import AbsenceModal from './AbsenceModal';
+import SelfAbsenceConfirmModal from './SelfAbsenceConfirmModal';
 import BulkImport from './BulkImport';
 import Tooltip from '../UI/Tooltip';
 import { MONTH_AREA_MAPPING, MONTH_AREA_ORDER, getAreaColor } from '../../config/rotationConfig';
@@ -19,6 +20,8 @@ const CalendarView = ({
   onSaveAbsences, 
   onSaveWish,
   onDeleteOwnWish,
+  onSelfSaveOwnAbsence,
+  onSelfDeleteOwnAbsence,
   onSubmitRequest,
   isAdmin, 
   currentUser, 
@@ -53,6 +56,22 @@ const CalendarView = ({
   const tempAbsencesRef = useRef(null);
   const [sortMode, setSortMode] = useState('skill'); 
   const [currentDragUid, setCurrentDragUid] = useState(null);
+
+  // Prof. Maier strictly self-scoped calendar editing with safety confirmation modal
+  const isMaierSelf = Boolean(perms.canSelfManageOwnAbsences && currentUser?.id === 'maier' && !isCalendarAdmin);
+  const canSelfEditInCalendar = Boolean(isMaierSelf && planerType === 'oa' && onSelfSaveOwnAbsence && onSelfDeleteOwnAbsence);
+  const maierEmployee = useMemo(
+    () => employees.find(e => e.id === 'maier') || allEmployees.find(e => e.id === 'maier') || currentUser,
+    [employees, allEmployees, currentUser]
+  );
+  const maierOwnRequests = useMemo(
+    () => (requests || []).filter(r => r.empId === 'maier'),
+    [requests]
+  );
+  const [selfDragPreview, setSelfDragPreview] = useState(null); // { action: 'set' | 'clear', dates: string[] } | null
+  const [selfConfirmModal, setSelfConfirmModal] = useState(null);
+  const selfDragRef = useRef(null);
+  const suppressSelfClickRef = useRef(false);
 
   useEffect(() => {
     const handleResize = () => setWindowWidth(window.innerWidth);
@@ -561,7 +580,170 @@ const CalendarView = ({
 }, [isDragging, tempAbsences, onSaveAbsences, dragStartVal, draggedDates, draggedEmpId, dragVertreter, dragArt, mode, dragIsWish, employees, currentUser, onSubmitRequest]);
 
 
+  const shiftDateStrUtc = (dateStr, deltaDays) => {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+    return dt.toISOString().split('T')[0];
+  };
+
+  const getDatesBetweenUtc = (dateA, dateB) => {
+    if (!dateA || !dateB) return [];
+    const start = dateA <= dateB ? dateA : dateB;
+    const end = dateA <= dateB ? dateB : dateA;
+    const result = [];
+    let curr = start;
+    let guard = 0;
+    while (curr <= end && guard < 1200) {
+      result.push(curr);
+      curr = shiftDateStrUtc(curr, 1);
+      guard += 1;
+    }
+    return result;
+  };
+
+  const getMaierCellEntry = useCallback((dateStr) => {
+    const empAbs = absences?.['maier']?.[dateStr];
+    const confirmed = empAbs && empAbs.status !== 'wish' && empAbs.status !== 'rejected' ? empAbs : null;
+    const wish = empAbs && empAbs.status === 'wish' ? empAbs : null;
+    const approvedReq = !confirmed && maierOwnRequests.find(
+      r => r.status === 'approved' && Array.isArray(r.dates) && r.dates.includes(dateStr)
+    );
+    const pendingReq = !confirmed && !approvedReq && maierOwnRequests.find(
+      r => r.status?.startsWith('pending') && Array.isArray(r.dates) && r.dates.includes(dateStr)
+    );
+
+    if (confirmed) {
+      return {
+        kind: 'confirmed',
+        type: confirmed.type || 'U',
+        text: confirmed.text || '',
+        uid: confirmed.uid || null,
+        reqId: maierOwnRequests.find(r => r.status === 'approved' && Array.isArray(r.dates) && r.dates.includes(dateStr))?.id || null
+      };
+    }
+    if (approvedReq) {
+      return {
+        kind: 'approved_req',
+        type: approvedReq.type || 'U',
+        text: approvedReq.text || '',
+        uid: approvedReq.id,
+        reqId: approvedReq.id
+      };
+    }
+    if (pendingReq) {
+      return {
+        kind: 'pending_req',
+        type: pendingReq.type || 'U',
+        text: pendingReq.text || '',
+        uid: pendingReq.id,
+        reqId: pendingReq.id
+      };
+    }
+    if (wish) {
+      return {
+        kind: 'wish',
+        type: wish.type || 'U',
+        text: wish.text || '',
+        uid: wish.uid || null,
+        reqId: null
+      };
+    }
+    return null;
+  }, [absences, maierOwnRequests]);
+
+  const getMaierContiguousBlock = useCallback((clickedDate) => {
+    const origin = getMaierCellEntry(clickedDate);
+    if (!origin) return [];
+
+    if (origin.reqId) {
+      const req = maierOwnRequests.find(r => r.id === origin.reqId);
+      if (req && Array.isArray(req.dates) && req.dates.length > 1) {
+        const reqDates = [...new Set(req.dates)].filter(d => Boolean(getMaierCellEntry(d))).sort();
+        if (reqDates.includes(clickedDate)) return reqDates;
+      }
+    }
+
+    const isSameBlock = (other) => {
+      if (!other) return false;
+      if (origin.uid && other.uid && origin.uid === other.uid) return true;
+      return other.kind === origin.kind && other.type === origin.type && (other.text || '') === (origin.text || '');
+    };
+
+    const block = [clickedDate];
+    let curr = shiftDateStrUtc(clickedDate, -1);
+    let guard = 0;
+    while (guard < 366 && isSameBlock(getMaierCellEntry(curr))) {
+      block.unshift(curr);
+      curr = shiftDateStrUtc(curr, -1);
+      guard += 1;
+    }
+    curr = shiftDateStrUtc(clickedDate, 1);
+    guard = 0;
+    while (guard < 366 && isSameBlock(getMaierCellEntry(curr))) {
+      block.push(curr);
+      curr = shiftDateStrUtc(curr, 1);
+      guard += 1;
+    }
+    return block;
+  }, [getMaierCellEntry, maierOwnRequests]);
+
+  const openMaierConfirmModal = useCallback((action, rawDates) => {
+    const sorted = [...new Set(rawDates || [])].filter(Boolean).sort();
+    if (sorted.length === 0) {
+      setSelfDragPreview(null);
+      return;
+    }
+    setTooltip(prev => ({ ...prev, visible: false }));
+    if (action === 'set') {
+      setSelfDragPreview({ action: 'set', dates: sorted });
+      setSelfConfirmModal({
+        action: 'create',
+        startDate: sorted[0],
+        endDate: sorted[sorted.length - 1],
+        initialType: mode,
+        initialRemarks: dragArt,
+        initialIsWish: dragIsWish
+      });
+    } else {
+      const blockDates = sorted.length === 1 ? getMaierContiguousBlock(sorted[0]) : sorted;
+      setSelfDragPreview({ action: 'clear', dates: sorted });
+      setSelfConfirmModal({
+        action: 'delete',
+        dates: sorted,
+        blockDates
+      });
+    }
+  }, [mode, dragArt, dragIsWish, getMaierContiguousBlock]);
+
+  useEffect(() => {
+    if (!canSelfEditInCalendar) return;
+    const handleSelfMouseUp = () => {
+      if (selfDragRef.current?.active) {
+        const { action, dates: selectedDates } = selfDragRef.current;
+        selfDragRef.current = null;
+        suppressSelfClickRef.current = true;
+        setTimeout(() => {
+          suppressSelfClickRef.current = false;
+        }, 120);
+        openMaierConfirmModal(action, selectedDates);
+      }
+    };
+    window.addEventListener('mouseup', handleSelfMouseUp);
+    return () => window.removeEventListener('mouseup', handleSelfMouseUp);
+  }, [canSelfEditInCalendar, openMaierConfirmModal]);
+
   const handleCellDragTouch = (e, empId, dateStr) => {
+    if (canSelfEditInCalendar && empId === 'maier') {
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      e.preventDefault();
+      const existingEntry = getMaierCellEntry(dateStr);
+      const action = existingEntry ? 'clear' : 'set';
+      selfDragRef.current = { active: true, action, startDate: dateStr, dates: [dateStr] };
+      setSelfDragPreview({ action, dates: [dateStr] });
+      setTooltip(prev => ({ ...prev, visible: false }));
+      return;
+    }
+
     if (!isCalendarAdmin || !perms.canDeleteAbsences) return;
     if (e.pointerType !== 'mouse') return;
     
@@ -657,6 +839,7 @@ const CalendarView = ({
   };
 
   const handleMouseEnter = (e, day, emp) => {
+    if (selfDragRef.current?.active || selfConfirmModal) return;
     let lines = [];
     
     // 1. Absence or Request Info
@@ -792,13 +975,38 @@ const CalendarView = ({
         rotationData={rotationData}
       />
 
+      {canSelfEditInCalendar && (
+        <SelfAbsenceConfirmModal
+          modalState={selfConfirmModal}
+          onClose={() => {
+            setSelfConfirmModal(null);
+            setSelfDragPreview(null);
+          }}
+          onConfirmCreate={(payload) => {
+            setSelfConfirmModal(null);
+            setSelfDragPreview(null);
+            onSelfSaveOwnAbsence(payload);
+          }}
+          onConfirmDelete={(payload) => {
+            setSelfConfirmModal(null);
+            setSelfDragPreview(null);
+            onSelfDeleteOwnAbsence(payload);
+          }}
+          employee={maierEmployee}
+          ownAbsences={absences?.['maier'] || {}}
+          ownRequests={maierOwnRequests}
+        />
+      )}
 
-      {(perms.canBulkImport || perms.canDeleteAbsences) && (
+
+      {(perms.canBulkImport || perms.canDeleteAbsences || canSelfEditInCalendar) && (
         <div className="calendar-toolbar glass" style={{ 
           padding: '12px 20px', 
           display: 'flex', 
           alignItems: 'center', 
           justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '8px',
           zIndex: 110,
           margin: '12px',
           borderRadius: '16px',
@@ -806,20 +1014,21 @@ const CalendarView = ({
           background: 'rgba(255, 255, 255, 0.4)',
           backdropFilter: 'blur(20px)'
         }}>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
             {perms.canBulkImport && (
-              <button 
-                className="nav-item-btn" 
-                onClick={() => setIsBulkOpen(!isBulkOpen)}
-                style={{ borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border)', padding: '8px 12px', background: isBulkOpen ? 'var(--bg-main)' : 'white', borderRadius: '8px', cursor: 'pointer' }}
-              >
-                Bulk Import
-              </button>
+              <>
+                <button 
+                  className="nav-item-btn" 
+                  onClick={() => setIsBulkOpen(!isBulkOpen)}
+                  style={{ borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border)', padding: '8px 12px', background: isBulkOpen ? 'var(--bg-main)' : 'white', borderRadius: '8px', cursor: 'pointer' }}
+                >
+                  Bulk Import
+                </button>
+                <div style={{ width: '1px', height: '24px', background: 'var(--glass-border)', margin: '0 8px' }}></div>
+              </>
             )}
             
-            <div style={{ width: '1px', height: '24px', background: 'var(--glass-border)', margin: '0 8px' }}></div>
-            
-            {perms.canDeleteAbsences && (
+            {(perms.canDeleteAbsences || canSelfEditInCalendar) && (
               <div className="segmented-control glass" style={{ display: 'flex', background: 'rgba(255, 255, 255, 0.3)', padding: '3px', borderRadius: '12px', border: '1px solid var(--glass-border)' }}>
                 {['U', 'FZA', 'D', 'F', 'S'].map(m => (
                   <button 
@@ -840,7 +1049,7 @@ const CalendarView = ({
               </div>
             )}
 
-            {perms.canDeleteAbsences && (
+            {(perms.canDeleteAbsences || canSelfEditInCalendar) && (
               <button
                 type="button"
                 onClick={() => setDragIsWish(!dragIsWish)}
@@ -860,8 +1069,8 @@ const CalendarView = ({
               </button>
             )}
 
-            {perms.canDeleteAbsences && (
-              <div style={{ display: 'flex', gap: '8px', marginLeft: '8px' }}>
+            {(perms.canDeleteAbsences || canSelfEditInCalendar) && (
+              <div style={{ display: 'flex', gap: '8px', marginLeft: '4px' }}>
                 <input 
                   type="text" 
                   placeholder="Grund (Art)" 
@@ -869,13 +1078,33 @@ const CalendarView = ({
                   onChange={e => setDragArt(e.target.value)}
                   style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '0.8rem', width: '120px' }}
                 />
-                <input 
-                  type="text" 
-                  placeholder="Vertreter" 
-                  value={dragVertreter} 
-                  onChange={e => setDragVertreter(e.target.value)}
-                  style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '0.8rem', width: '120px' }}
-                />
+                {perms.canDeleteAbsences && (
+                  <input 
+                    type="text" 
+                    placeholder="Vertreter" 
+                    value={dragVertreter} 
+                    onChange={e => setDragVertreter(e.target.value)}
+                    style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '0.8rem', width: '120px' }}
+                  />
+                )}
+              </div>
+            )}
+
+            {canSelfEditInCalendar && (
+              <div style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '5px 10px',
+                borderRadius: '999px',
+                background: 'rgba(139, 92, 246, 0.1)',
+                border: '1px solid rgba(139, 92, 246, 0.28)',
+                color: '#5b21b6',
+                fontSize: '0.75rem',
+                fontWeight: 700
+              }}>
+                <ShieldCheck size={14} />
+                <span>Eigene Zeile anklicken/ziehen – immer mit Sicherheitsabfrage</span>
               </div>
             )}
           </div>
@@ -1410,7 +1639,10 @@ const CalendarView = ({
                     r.empId === emp.id && r.dates.includes(day.dateStr) && r.status.startsWith('pending')
                   );
                   const absence = confirmedAbsence || approvedReq || (!pendingReq ? wishAbsence : null);
-                  const canDeleteOwnWish = !isCalendarAdmin && emp.id === currentUser?.id && !!wishAbsence && !pendingReq && !!onDeleteOwnWish;
+                  const isOwnMaierRow = canSelfEditInCalendar && emp.id === 'maier';
+                  const canDeleteOwnWish = !isCalendarAdmin && !isMaierSelf && emp.id === currentUser?.id && !!wishAbsence && !pendingReq && !!onDeleteOwnWish;
+                  const isSelfPreviewCell = Boolean(isOwnMaierRow && selfDragPreview?.dates?.includes(day.dateStr));
+                  const selfPreviewAction = isSelfPreviewCell ? selfDragPreview.action : null;
 
                   const bgColor = day.holiday ? '#fff1f2' : day.isCongress ? '#f0f9ff' : day.isWeekend ? '#f8fafc' : 'white';
 
@@ -1434,11 +1666,33 @@ const CalendarView = ({
                         return '';
                       })()}`} 
                       onMouseEnter={(e) => {
+                        if (selfDragRef.current?.active) {
+                          if (isOwnMaierRow) {
+                            const rawRange = getDatesBetweenUtc(selfDragRef.current.startDate, day.dateStr).filter((dStr) => {
+                              if (emp.entryDate && dStr < emp.entryDate) return false;
+                              if (emp.exitDate && dStr > emp.exitDate) return false;
+                              return true;
+                            });
+                            const nextDates =
+                              selfDragRef.current.action === 'clear'
+                                ? rawRange.filter((dStr) => Boolean(getMaierCellEntry(dStr)))
+                                : rawRange;
+                            selfDragRef.current.dates = nextDates;
+                            setSelfDragPreview({ action: selfDragRef.current.action, dates: nextDates });
+                          }
+                          return;
+                        }
                         handleMouseEnter(e, day, emp);
                         if (isDragging) applyDraggedAbsence(emp.id, day.dateStr);
                       }}
                       onPointerDown={(e) => handleCellDragTouch(e, emp.id, day.dateStr)}
                       onClick={() => {
+                        if (isOwnMaierRow) {
+                          if (suppressSelfClickRef.current) return;
+                          const existingEntry = getMaierCellEntry(day.dateStr);
+                          openMaierConfirmModal(existingEntry ? 'clear' : 'set', [day.dateStr]);
+                          return;
+                        }
                         if (canDeleteOwnWish) {
                           const [y, m, d] = day.dateStr.split('-');
                           if (window.confirm(`Eigenen Urlaubswunsch am ${d}.${m}.${y} löschen?`)) {
@@ -1454,21 +1708,32 @@ const CalendarView = ({
                         left: vCol.start + NAME_W, 
                         width: vCol.size, 
                         height: vRow.size, 
-                        background: (absence || pendingReq) ? undefined : (day.isCongress ? '#f3e8ff' : bgColor), 
+                        background: selfPreviewAction === 'set'
+                          ? (dragIsWish ? 'rgba(14, 165, 233, 0.28)' : 'rgba(139, 92, 246, 0.35)')
+                          : ((absence || pendingReq) ? undefined : (day.isCongress ? '#f3e8ff' : bgColor)), 
                         borderRight: '1px solid var(--border)', 
                         borderBottom: '1px solid var(--border)',
                         borderTop: 'none',
                         borderLeft: 'none',
+                        outline: selfPreviewAction === 'clear'
+                          ? '2px dashed #dc2626'
+                          : (selfPreviewAction === 'set' ? '2px solid #7c3aed' : 'none'),
+                        outlineOffset: '-2px',
+                        boxShadow: selfPreviewAction === 'clear' ? 'inset 0 0 0 999px rgba(239, 68, 68, 0.38)' : 'none',
                         display: 'flex', 
                         alignItems: 'center', 
                         justifyContent: 'center', 
                         fontSize: '0.8rem', 
                         fontWeight: 'bold',
                         opacity: emp._isCrossProfile ? 0.7 : 1,
-                        cursor: (isCalendarAdmin && perms.canDeleteAbsences) ? 'crosshair' : (canDeleteOwnWish ? 'pointer' : 'default')
+                        cursor: (isCalendarAdmin && perms.canDeleteAbsences)
+                          ? 'crosshair'
+                          : ((isOwnMaierRow || canDeleteOwnWish) ? 'pointer' : 'default')
                       }}
                     >
-                      {absence?.text && <span className="cell-text">{absence.text}</span>}
+                      {selfPreviewAction === 'set'
+                        ? <span className="cell-text" style={{ color: '#4c1d95', fontWeight: 800 }}>{mode}</span>
+                        : (absence?.text && <span className="cell-text">{absence.text}</span>)}
                     </div>
                   );
                 })}

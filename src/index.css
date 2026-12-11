@@ -79,6 +79,23 @@ body.planer-oa .modal-card textarea {
   background: rgba(237, 233, 254, 0.6) !important;
 }
 
+/* High-contrast safety confirmation modal */
+body.planer-ass .modal-card.safety-modal-card,
+body.planer-oa .modal-card.safety-modal-card,
+.modal-card.safety-modal-card {
+  background: rgba(255, 255, 255, 0.96) !important;
+  border: 1px solid rgba(15, 23, 42, 0.12) !important;
+  box-shadow: 0 25px 60px -12px rgba(15, 23, 42, 0.45) !important;
+}
+body.planer-ass .modal-card.safety-modal-card input,
+body.planer-ass .modal-card.safety-modal-card select,
+body.planer-ass .modal-card.safety-modal-card textarea,
+body.planer-oa .modal-card.safety-modal-card input,
+body.planer-oa .modal-card.safety-modal-card select,
+body.planer-oa .modal-card.safety-modal-card textarea {
+  background: #ffffff !important;
+}
+
 .calendar-wrapper {
   display: flex;
   flex-direction: column;
