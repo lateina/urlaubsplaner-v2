@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Check, X, Trash2, FileText, Clock, User, Calendar as CalendarIcon, MessageSquare, ShieldCheck, ShieldAlert, Search, Mail, AlertTriangle, ArrowLeftRight } from 'lucide-react';
 import { generateAndDownloadPDF } from '../../utils/pdfGenerator';
-import { getLastNameSortKey, getRepresentativeIdForDate, isFoaOrOaInPneumo, getSimultaneousRepresentationWarnings, isLoaAutoAdminSupervisor } from '../../utils/calendarUtils';
+import { getLastNameSortKey, getRepresentativeIdForDate, isFoaOrOaInPneumo, getSimultaneousRepresentationWarnings, isLoaAutoAdminSupervisor, getCriticalAreaWishOverlaps } from '../../utils/calendarUtils';
 import EditRepresentativesModal from './EditRepresentativesModal';
 import Modal from '../UI/Modal';
 
@@ -188,6 +188,15 @@ const RequestsView = ({
       (isUrlaubType || isFzaType)
     );
     const repWarnings = getSimultaneousRepresentationWarnings(req, requests, employees);
+    const wishOverlaps = effectiveStatus.startsWith('pending')
+      ? getCriticalAreaWishOverlaps({
+          empId: req.empId,
+          dates: req.dates,
+          employees,
+          absences,
+          planerType: req.planerType || planerType
+        })
+      : [];
 
     return (
       <div key={req.id} className="request-card">
@@ -587,6 +596,35 @@ const RequestsView = ({
                   : 'Achtung: Das PDF des Antrags soll durch das Sekretariat ausgedruckt und Prof. Wagner zur Unterschrift/Weiterleitung vorlegt werden.'
                 }
               </span>
+            </div>
+          )}
+          {wishOverlaps.length > 0 && (
+            <div
+              className="request-info-row"
+              style={{
+                marginTop: 6,
+                background: 'rgba(14, 165, 233, 0.09)',
+                border: '1.5px dashed rgba(2, 132, 199, 0.45)',
+                padding: '8px 10px',
+                borderRadius: '10px',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-start',
+                gap: '4px',
+                color: '#0c4a6e'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: '0.8rem', color: '#0369a1' }}>
+                <AlertTriangle size={14} color="#0284c7" style={{ flexShrink: 0 }} />
+                <span>Überschneidung mit Urlaubswünschen (kritische Bereiche):</span>
+              </div>
+              <div style={{ fontSize: '0.78rem', lineHeight: 1.4, paddingLeft: 20 }}>
+                {wishOverlaps.map((item) => (
+                  <div key={item.empId}>
+                    <strong>{item.empName}</strong> ({item.areas.join(', ')}): {item.formattedRanges.join(', ')}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
           {req.rejectionNote && (

@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { getSpecialDayInfo, getLastNameSortKey, getRepresentativeIdForDate, getRotationExemptionInfo, isFoaOrOaInPneumo, isLoaAutoAdminSupervisor } from '../../utils/calendarUtils';
+import { getSpecialDayInfo, getLastNameSortKey, getRepresentativeIdForDate, getRotationExemptionInfo, isFoaOrOaInPneumo, isLoaAutoAdminSupervisor, CRITICAL_OA_AREAS, employeeHasSkillKeys, getCriticalAreaWishOverlaps } from '../../utils/calendarUtils';
 import Modal from '../UI/Modal';
 
 const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, employees, isAdmin, perms = {}, currentUser, skills = [], absences = {}, requests = [], vacationStats = {}, planerType, rotationData = [] }) => {
@@ -91,67 +91,70 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
 
   // STAFFING CHECK: Identify issues CAUSED by this absence
   const causedStaffingIssues = useMemo(() => {
-    if (planerType !== 'oa' || !formData.startDate || !formData.endDate) return [];
+    if (planerType !== 'oa' || !formData.startDate || !formData.endDate || formData.endDate < formData.startDate) return [];
     
     const issues = [];
     const requester = employees.find(e => e.id === effectiveEmpId);
     if (!requester) return [];
 
-    const has = (e, sId) => {
-      const grps = Array.isArray(e.groups) ? e.groups : (e.group ? [e.group] : []);
-      return grps.some(g => g === sId || g === `skill_${sId.toLowerCase()}`);
-    };
-
-    const start = new Date(formData.startDate);
-    const end = new Date(formData.endDate);
-    let curr = new Date(start);
+    const [sy, sm, sd] = formData.startDate.split('-').map(Number);
+    const [ey, em, ed] = formData.endDate.split('-').map(Number);
+    const curr = new Date(Date.UTC(sy, sm - 1, sd));
+    const end = new Date(Date.UTC(ey, em - 1, ed));
 
     while (curr <= end) {
       const dStr = curr.toISOString().split('T')[0];
       const { holiday } = getSpecialDayInfo(dStr);
-      const isWeekend = (curr.getDay() === 0 || curr.getDay() === 6);
+      const isWeekend = (curr.getUTCDay() === 0 || curr.getUTCDay() === 6);
 
       if (!isWeekend && !holiday) {
-        const pres = employees.filter(e => {
-          if (e.id === 'admin' || e.id === 'sekretariat' || e.active === false) return false;
-          // FOAs count for coverage even if they are cross-profile entries
-          const grps = Array.isArray(e.groups) ? e.groups : (e.group ? [e.group] : []);
-          const isFOA = grps.some(g => g === 'skill_funktionsoberarzt' || (typeof g === 'string' && g.toLowerCase().includes('funktionsoberarzt')));
-          if (e._isCrossProfile && !isFOA) return false;
-          
-          if (absences[e.id]?.[dStr]) return false;
-          if (e.entryDate && dStr < e.entryDate) return false;
-          if (e.exitDate && dStr > e.exitDate) return false;
-          return true;
-        });
+        const requesterAbs = absences[requester.id]?.[dStr];
+        const requesterAlreadyConfirmedAbsent = Boolean(requesterAbs && requesterAbs.status !== 'wish' && requesterAbs.status !== 'rejected');
+        const requesterActiveOnDay =
+          (!requester.entryDate || dStr >= requester.entryDate) &&
+          (!requester.exitDate || dStr <= requester.exitDate);
 
-        const requesterInPres = pres.some(e => e.id === requester.id);
-        
-        if (requesterInPres) {
-          const checkSkill = (skillLabel, skillKeys, threshold) => {
-            const keys = Array.isArray(skillKeys) ? skillKeys : [skillKeys];
-            const requesterHasAny = keys.some(k => has(requester, k));
+        if (requesterActiveOnDay && !requesterAlreadyConfirmedAbsent) {
+          const otherPresent = employees.filter(e => {
+            if (e.id === requester.id) return false;
+            if (e.id === 'admin' || e.id === 'sekretariat' || e.active === false) return false;
+            // FOAs count for coverage even if they are cross-profile entries
+            const grps = Array.isArray(e.groups) ? e.groups : (e.group ? [e.group] : []);
+            const isFOA = grps.some(g => g === 'skill_funktionsoberarzt' || (typeof g === 'string' && g.toLowerCase().includes('funktionsoberarzt')));
+            if (e._isCrossProfile && !isFOA) return false;
             
-            if (requesterHasAny) {
-              const count = pres.filter(e => keys.some(k => has(e, k))).length;
-              if (count === threshold) { 
-                issues.push({ date: dStr, skill: skillLabel });
+            if (absences[e.id]?.[dStr]) return false;
+            if (e.entryDate && dStr < e.entryDate) return false;
+            if (e.exitDate && dStr > e.exitDate) return false;
+            return true;
+          });
+
+          CRITICAL_OA_AREAS.forEach((area) => {
+            if (employeeHasSkillKeys(requester, area.keys)) {
+              const othersCount = otherPresent.filter(e => employeeHasSkillKeys(e, area.keys)).length;
+              if (othersCount < area.threshold) {
+                issues.push({ date: dStr, skill: area.label });
               }
             }
-          };
-
-          checkSkill('TAVI', 'TAVI', 1);
-          checkSkill('Privat', 'Privat', 1);
-          checkSkill('TEER', 'TEER', 1);
-          checkSkill('HK', 'Herzkatheter', 3);
-          checkSkill('Echo', ['Echo', 'InterventionellesEcho', 'interventecho'], 1);
-          checkSkill('EPU', 'EPU', 2);
+          });
         }
       }
-      curr.setDate(curr.getDate() + 1);
+      curr.setUTCDate(curr.getUTCDate() + 1);
     }
     return issues;
   }, [formData.startDate, formData.endDate, effectiveEmpId, planerType, employees, absences]);
+
+  // CRITICAL AREA WISH OVERLAP WARNING: Warn if another colleague in the same critical area has an overlapping Urlaubswunsch
+  const criticalAreaWishOverlaps = useMemo(() => {
+    return getCriticalAreaWishOverlaps({
+      empId: effectiveEmpId,
+      startDate: formData.startDate,
+      endDate: formData.endDate,
+      employees,
+      absences,
+      planerType
+    });
+  }, [effectiveEmpId, formData.startDate, formData.endDate, employees, absences, planerType]);
 
   // Ensure employeeId is initialized and synced
   React.useEffect(() => {
@@ -818,6 +821,40 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
                   ));
                 })()}
               </ul>
+            </div>
+          </div>
+        )}
+
+        {criticalAreaWishOverlaps.length > 0 && (
+          <div style={{
+            padding: '14px 16px',
+            background: 'rgba(14, 165, 233, 0.09)',
+            border: '2px dashed rgba(2, 132, 199, 0.5)',
+            borderRadius: 16,
+            fontSize: '0.84rem',
+            color: '#0c4a6e',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            boxShadow: '0 4px 12px rgba(2, 132, 199, 0.06)'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 800, color: '#0369a1' }}>
+              <span style={{ fontSize: '1.05rem' }}>⚠️</span> Überschneidung mit Urlaubswünschen (kritische Bereiche)
+            </div>
+            <div style={{ fontSize: '0.8rem', lineHeight: 1.45 }}>
+              Im gewählten Zeitraum haben folgende Kollegen aus denselben kritischen Bereichen bereits einen <strong>Urlaubswunsch (Vorplanung)</strong> eingetragen:
+              <ul style={{ margin: '8px 0 0 18px', padding: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {criticalAreaWishOverlaps.map((item) => (
+                  <li key={item.empId}>
+                    <strong>{item.empName}</strong>{' '}
+                    <span style={{ color: '#0369a1', fontWeight: 700 }}>({item.areas.join(', ')})</span>:{' '}
+                    {item.formattedRanges.join(', ')}
+                  </li>
+                ))}
+              </ul>
+              <div style={{ marginTop: 8, fontSize: '0.76rem', color: '#075985' }}>
+                Bitte ggf. vor verbindlicher Buchung direkt miteinander abstimmen.
+              </div>
             </div>
           </div>
         )}

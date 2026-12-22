@@ -281,3 +281,168 @@ export const getSimultaneousRepresentationWarnings = (request, allRequests = [],
 
   return warnings;
 };
+
+/**
+ * Critical specialist areas (OA Besetzungs-Check) used for staffing and wish-overlap warnings.
+ */
+export const CRITICAL_OA_AREAS = [
+  { id: 'TAVI', label: 'TAVI', keys: ['TAVI'], threshold: 1 },
+  { id: 'Privat', label: 'Privat', keys: ['Privat'], threshold: 1 },
+  { id: 'TEER', label: 'TEER', keys: ['TEER'], threshold: 1 },
+  { id: 'HK', label: 'HK', fullLabel: 'Herzkatheter (HK)', keys: ['Herzkatheter'], threshold: 3 },
+  { id: 'Echo', label: 'Echo', keys: ['Echo', 'InterventionellesEcho', 'interventecho'], threshold: 1 },
+  { id: 'EPU', label: 'EPU', keys: ['EPU'], threshold: 2 }
+];
+
+export const employeeHasSkillKeys = (emp, skillKeys) => {
+  if (!emp) return false;
+  const keys = Array.isArray(skillKeys) ? skillKeys : [skillKeys];
+  const grps = Array.isArray(emp.groups) ? emp.groups : (emp.group ? [emp.group] : []);
+  return keys.some(sId => {
+    const lower = String(sId).toLowerCase();
+    return grps.some(g => g === sId || g === `skill_${lower}` || String(g).toLowerCase() === `skill_${lower}`);
+  });
+};
+
+const isOaOrFoaEmployee = (emp) => {
+  if (!emp) return false;
+  if (emp.id === 'maier' || emp.role === 'Oberarzt' || emp.isOberarzt === true) return true;
+  if (emp._isCrossProfileOa || emp._isCrossProfileFoa) return true;
+  const grps = Array.isArray(emp.groups) ? emp.groups : (emp.group ? [emp.group] : []);
+  return grps.some(g => g === 'skill_funktionsoberarzt' || String(g).toLowerCase().includes('funktionsoberarzt'));
+};
+
+const shiftIsoDateUtc = (dateStr, deltaDays) => {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().split('T')[0];
+};
+
+const formatCompactDateRangesDE = (dateList = []) => {
+  const sorted = [...new Set(dateList)].filter(Boolean).sort();
+  if (sorted.length === 0) return [];
+  const ranges = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (shiftIsoDateUtc(prev, 1) === sorted[i]) {
+      prev = sorted[i];
+    } else {
+      ranges.push({ start, end: prev });
+      start = sorted[i];
+      prev = sorted[i];
+    }
+  }
+  ranges.push({ start, end: prev });
+
+  const fmtFull = (ds) => {
+    const [y, m, d] = ds.split('-');
+    return `${d}.${m}.${y}`;
+  };
+  const fmtShort = (ds) => {
+    const [, m, d] = ds.split('-');
+    return `${d}.${m}.`;
+  };
+
+  return ranges.map(({ start: s, end: e }) => {
+    if (s === e) return fmtFull(s);
+    const sameYear = s.slice(0, 4) === e.slice(0, 4);
+    return sameYear ? `${fmtShort(s)}–${fmtFull(e)}` : `${fmtFull(s)}–${fmtFull(e)}`;
+  });
+};
+
+/**
+ * Finds other colleagues in the same critical OA specialist area(s) who have an overlapping
+ * Urlaubswunsch (Vorplanung, status === 'wish') during the requested period.
+ *
+ * Returns an array sorted by colleague last name:
+ * [{ empId, empName, areas: string[], dates: string[], formattedRanges: string[], types: string[] }]
+ */
+export const getCriticalAreaWishOverlaps = ({
+  empId,
+  startDate,
+  endDate,
+  dates,
+  employees = [],
+  absences = {},
+  planerType = 'oa'
+}) => {
+  if (!empId || !Array.isArray(employees) || employees.length === 0) return [];
+  const requester = employees.find(e => e.id === empId);
+  if (!requester) return [];
+
+  // Scope: critical areas apply to OA planner (and OA/FOA users if checking cross-profile)
+  if (planerType !== 'oa' && !isOaOrFoaEmployee(requester)) return [];
+
+  const requesterCriticalAreas = CRITICAL_OA_AREAS.filter(area => employeeHasSkillKeys(requester, area.keys));
+  if (requesterCriticalAreas.length === 0) return [];
+
+  let targetDates = [];
+  if (Array.isArray(dates) && dates.length > 0) {
+    targetDates = [...new Set(dates)].filter(Boolean).sort();
+  } else if (startDate && endDate && endDate >= startDate) {
+    let curr = startDate;
+    let guard = 0;
+    while (curr <= endDate && guard < 732) {
+      targetDates.push(curr);
+      curr = shiftIsoDateUtc(curr, 1);
+      guard += 1;
+    }
+  }
+  if (targetDates.length === 0) return [];
+
+  const isWorkday = (dStr) => {
+    const [y, m, d] = dStr.split('-').map(Number);
+    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    if (dow === 0 || dow === 6) return false;
+    const { holiday } = getSpecialDayInfo(dStr);
+    return !holiday;
+  };
+
+  const overlaps = [];
+
+  for (const colleague of employees) {
+    if (!colleague || colleague.id === requester.id) continue;
+    if (colleague.active === false) continue;
+    if (['admin', 'sekretariat', 'assistentensprecher'].includes(colleague.id)) continue;
+    if (!isOaOrFoaEmployee(colleague)) continue;
+
+    const sharedAreas = requesterCriticalAreas
+      .filter(area => employeeHasSkillKeys(colleague, area.keys))
+      .map(area => area.label);
+    if (sharedAreas.length === 0) continue;
+
+    const colAbs = absences?.[colleague.id];
+    if (!colAbs) continue;
+
+    const overlappingDates = [];
+    let hasWorkdayOverlap = false;
+    const wishTypes = new Set();
+
+    for (const dStr of targetDates) {
+      if (colleague.entryDate && dStr < colleague.entryDate) continue;
+      if (colleague.exitDate && dStr > colleague.exitDate) continue;
+
+      const entry = colAbs[dStr];
+      if (entry && typeof entry === 'object' && entry.status === 'wish') {
+        overlappingDates.push(dStr);
+        wishTypes.add(entry.type || 'U');
+        if (isWorkday(dStr)) hasWorkdayOverlap = true;
+      }
+    }
+
+    if (hasWorkdayOverlap && overlappingDates.length > 0) {
+      overlaps.push({
+        empId: colleague.id,
+        empName: colleague.name || colleague.id,
+        areas: sharedAreas,
+        dates: overlappingDates,
+        formattedRanges: formatCompactDateRangesDE(overlappingDates),
+        types: Array.from(wishTypes)
+      });
+    }
+  }
+
+  return overlaps.sort((a, b) => getLastNameSortKey(a.empName).localeCompare(getLastNameSortKey(b.empName), 'de'));
+};

@@ -995,6 +995,9 @@ const CalendarView = ({
           employee={maierEmployee}
           ownAbsences={absences?.['maier'] || {}}
           ownRequests={maierOwnRequests}
+          employees={employees}
+          allAbsences={absences}
+          planerType={planerType}
         />
       )}
 

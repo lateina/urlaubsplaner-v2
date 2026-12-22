@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { ShieldAlert, ShieldCheck, Trash2, Calendar as CalendarIcon, AlertTriangle } from 'lucide-react';
 import Modal from '../UI/Modal';
-import { getSpecialDayInfo } from '../../utils/calendarUtils';
+import { getSpecialDayInfo, getCriticalAreaWishOverlaps } from '../../utils/calendarUtils';
 
 const TYPE_LABELS = {
   U: 'Urlaub (U)',
@@ -78,7 +78,10 @@ const SelfAbsenceConfirmModalContent = ({
   onConfirmDelete,
   employee,
   ownAbsences = {},
-  ownRequests = []
+  ownRequests = [],
+  employees = [],
+  allAbsences = {},
+  planerType = 'oa'
 }) => {
   const isCreate = modalState.action === 'create';
   const isDelete = modalState.action === 'delete';
@@ -94,6 +97,18 @@ const SelfAbsenceConfirmModalContent = ({
     if (!isCreate) return [];
     return buildDateRange(startDate, endDate);
   }, [isCreate, startDate, endDate]);
+
+  const criticalAreaWishOverlaps = useMemo(() => {
+    if (!isCreate || !employee?.id || !startDate || !endDate || endDate < startDate) return [];
+    return getCriticalAreaWishOverlaps({
+      empId: employee.id,
+      startDate,
+      endDate,
+      employees,
+      absences: allAbsences,
+      planerType
+    });
+  }, [isCreate, employee, startDate, endDate, employees, allAbsences, planerType]);
 
   const createStats = useMemo(() => {
     if (!isCreate || createDates.length === 0) return null;
@@ -444,6 +459,36 @@ const SelfAbsenceConfirmModalContent = ({
                     ? 'Wird als unverbindlicher Urlaubswunsch (schraffiert) eingetragen.'
                     : 'Direkte Eintragung ohne Vertreter- und Genehmigungspflicht.'}
                 </div>
+              </div>
+            )}
+
+            {/* Critical area wish overlap warning */}
+            {criticalAreaWishOverlaps.length > 0 && !createValidationError && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 12,
+                  background: 'rgba(14, 165, 233, 0.09)',
+                  border: '1.5px dashed rgba(2, 132, 199, 0.5)',
+                  color: '#0c4a6e',
+                  fontSize: '0.8rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  lineHeight: 1.4
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800, color: '#0369a1' }}>
+                  <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                  <span>Überschneidung mit Urlaubswünschen (kritische Bereiche)</span>
+                </div>
+                <ul style={{ margin: '0 0 0 18px', padding: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  {criticalAreaWishOverlaps.map((item) => (
+                    <li key={item.empId}>
+                      <strong>{item.empName}</strong> ({item.areas.join(', ')}): {item.formattedRanges.join(', ')}
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
 
