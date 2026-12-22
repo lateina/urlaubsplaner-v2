@@ -252,6 +252,7 @@ function getRepresentativeEmployees(req, allEmployees) {
 function isSystemOrInactiveEmployee(emp, todayStr) {
     if (!emp || emp.active === false) return true;
     if (emp.exitDate && emp.exitDate < todayStr) return true;
+    if (emp.entryDate && emp.entryDate > todayStr) return true;
     const roleLower = String(emp.role || '').toLowerCase();
     const idLower = String(emp.id || '').toLowerCase();
     const nameLower = String(emp.name || '').toLowerCase();
@@ -517,7 +518,6 @@ async function run() {
         console.log('--- Checking Monthly Vacation Reminders ---');
         const stats = configData.vacationStats || {};
         const lowUsageEmployees = [];
-        const reminderTargets = [];
 
         for (const emp of allEmployees) {
             if (isSystemOrInactiveEmployee(emp, todayStr)) continue;
@@ -534,11 +534,11 @@ async function run() {
                     const userAppUrl = (emp.role === 'Oberarzt' || emp.isOberarzt || emp.id === 'maier')
                         ? 'https://lateina.github.io/urlaubsplaner-v2/'
                         : 'https://lateina.github.io/urlaubsplaner-v2/assistenz.html';
-                    reminderTargets.push(queuePersonItem(
+                    queuePersonItem(
                         emp.email,
                         emp.name,
                         `• Erinnerung: Du hast erst ${used} von ${quota} Urlaubstagen für dieses Jahr verplant. Bitte denke daran, deinen restlichen Urlaub zeitnah einzureichen.\nZum Urlaubsplaner: ${userAppUrl}`
-                    ));
+                    );
                 }
             }
         }
@@ -547,7 +547,6 @@ async function run() {
             const summaryList = lowUsageEmployees.map(e => `• ${e.name}: ${e.used}/${e.quota} Tage verplant`).join('\n');
             adminDigest.push(`\n[Urlaubs-Erinnerung] Folgende Mitarbeiter haben noch weniger als 50% ihres Urlaubs verplant:\n${summaryList}`);
             sekrDigest.push(`\n[Urlaubs-Erinnerung] Folgende Mitarbeiter haben noch weniger als 50% ihres Urlaubs verplant:\n${summaryList}`);
-            reminderTargets.push('ADMIN', 'SEKRETARIAT');
         }
 
         deferredUpdates.push({
