@@ -2,7 +2,7 @@ name: Email Notifications
 
 on:
   schedule:
-    - cron: '0 6 * * *'  # 07:00 AM CET
+    - cron: '17 5 * * *'  # 06:17 AM CET / 07:17 AM CEST (off-peak minute to reduce GitHub Actions queue delay)
   workflow_dispatch:      # manually triggerable
 
 env:
@@ -21,7 +21,7 @@ jobs:
           
       - name: Install dependencies
         run: |
-          npm install node-fetch nodemailer --legacy-peer-deps
+          npm install nodemailer --legacy-peer-deps
           
       - name: Run notification script
         env:

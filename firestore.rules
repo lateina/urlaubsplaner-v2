@@ -23,6 +23,80 @@ service cloud.firestore {
       );
     }
 
+    // ===============================================================
+    // Assumed Data Model (up_errors)
+    // ===============================================================
+    // Collection: up_errors
+    // Document ID: {errorId} (e.g., err_<ts>_<rand> or bug_<ts>_<rand>)
+    // Fields:
+    //   - message: string (required, 1..50000 chars, immutable) - error message or bug report
+    //   - type: string (required, 'auto_error' | 'manual_report', immutable) - report category
+    //   - timestamp: string (required, ISO 8601 UTC <= 40 chars, immutable) or timestamp - creation time
+    //   - user: string | null (optional, <= 200 chars, immutable) - reporter label
+    //   - userAgent: string | null (optional, <= 1000 chars, immutable) - browser UA
+    //   - url: string | null (optional, <= 4096 chars, immutable) - page URL
+    //   - planerType: string | null (optional, <= 100 chars, immutable) - 'oa', 'ass', 'unknown'
+    //   - stack: string | null (optional, <= 50000 chars, immutable) - JS stack trace
+    //   - source: string | null (optional, <= 4096 chars, immutable) - window.onerror source
+    //   - lineno: int | null (optional, 0..10000000, immutable) - window.onerror line number
+    //   - colno: int | null (optional, 0..10000000, immutable) - window.onerror column number
+    //   - context: string | null (optional, <= 200 chars, immutable) - code context
+    //   - notified: map (disallowed on create; on update only { admin: true }, one-way transition)
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isValidUpErrorTimestamp(ts) {
+      return (ts is string &&
+              ts.size() <= 40 &&
+              ts.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$')) ||
+             ts is timestamp;
+    }
+
+    function isValidOptionalNullableString(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalNullableLineCol(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is int && data[field] >= 0 && data[field] <= 10000000);
+    }
+
+    function isValidUpErrorNotified(notified) {
+      return notified is map &&
+             notified.keys().hasOnly(['admin']) &&
+             'admin' in notified &&
+             notified.admin is bool &&
+             notified.admin == true;
+    }
+
+    function isValidUpError(data) {
+      return data.keys().hasOnly([
+               'message', 'type', 'timestamp', 'user', 'userAgent',
+               'url', 'planerType', 'stack', 'source', 'lineno', 'colno',
+               'context', 'notified'
+             ]) &&
+             data.keys().hasAll(['message', 'type', 'timestamp']) &&
+             data.message is string && data.message.size() > 0 && data.message.size() <= 50000 &&
+             data.type in ['auto_error', 'manual_report'] &&
+             isValidUpErrorTimestamp(data.timestamp) &&
+             isValidOptionalNullableString(data, 'user', 200) &&
+             isValidOptionalNullableString(data, 'userAgent', 1000) &&
+             isValidOptionalNullableString(data, 'url', 4096) &&
+             isValidOptionalNullableString(data, 'planerType', 100) &&
+             isValidOptionalNullableString(data, 'stack', 50000) &&
+             isValidOptionalNullableString(data, 'source', 4096) &&
+             isValidOptionalNullableLineCol(data, 'lineno') &&
+             isValidOptionalNullableLineCol(data, 'colno') &&
+             isValidOptionalNullableString(data, 'context', 200) &&
+             (!('notified' in data) || isValidUpErrorNotified(data.notified));
+    }
+
     // --- Rotationsplaner V2 Collections ---
     match /structures_v2/{structId} {
       allow read, write: if request.auth != null;
@@ -89,9 +163,19 @@ service cloud.firestore {
     match /up_requests/{reqId} {
       allow read, write: if request.auth != null;
     }
-    match /up_errors/{document=**} {
-      allow create: if request.auth != null;
-      allow read, update, delete: if false;
+    match /up_errors/{errorId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        !('notified' in request.resource.data) &&
+        isValidUpError(request.resource.data);
+      allow update: if isAuthenticated() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notified']) &&
+        (!('notified' in resource.data) || !(resource.data.notified is map) ||
+         !('admin' in resource.data.notified) || resource.data.notified.admin != true) &&
+        'notified' in request.resource.data &&
+        isValidUpErrorNotified(request.resource.data.notified) &&
+        isValidUpError(request.resource.data);
+      allow delete: if false;
     }
     match /up_audit_log/{logId} {
       allow read, create: if request.auth != null;
