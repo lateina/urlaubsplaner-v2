@@ -1781,10 +1781,23 @@ const App = () => {
     const reqIndex = appData.requests.findIndex(r => r.id === reqId);
     if (reqIndex === -1) return;
 
+    const prevRequest = appData.requests[reqIndex];
+    const { _autoStampVertreter, ...cleanUpdates } = updates;
+
+    const isTypeSwitch = Boolean(cleanUpdates.type && cleanUpdates.type !== prevRequest.type);
+    if (isTypeSwitch) {
+      const canSwitch =
+        isFullAdmin &&
+        prevRequest.status === 'approved' &&
+        !prevRequest.stamps?.po &&
+        ['U', 'V', 'FZA'].includes(prevRequest.type) &&
+        ['U', 'FZA'].includes(cleanUpdates.type);
+      if (!canSwitch) return;
+      pushToUndoStack('Urlaub/FZA ändern');
+    }
+
     setIsLoading(true);
     try {
-      const prevRequest = appData.requests[reqIndex];
-      const { _autoStampVertreter, ...cleanUpdates } = updates;
       const request = {
         ...prevRequest,
         ...cleanUpdates,
@@ -1889,6 +1902,26 @@ const App = () => {
           },
           details: { requestId: request.id }
         });
+      } else if (isTypeSwitch) {
+        const typeNames = { U: 'Urlaub', V: 'Urlaub', FZA: 'FZA', D: 'Dienstreise', F: 'Fortbildung', S: 'Sonstiges' };
+        const prevLabel = typeNames[prevRequest.type] || prevRequest.type;
+        const nextLabel = typeNames[cleanUpdates.type] || cleanUpdates.type;
+        auditService.logEvent({
+          actor: { uid: auth.user?.id, name: auth.user?.name, role: auth.user?.role, planerType },
+          action: AUDIT_ACTIONS.REQUEST_EDIT,
+          actionLabel: `Abwesenheitsart geändert (${prevLabel} → ${nextLabel})`,
+          target: {
+            empId: request.empId,
+            empName: targetEmp?.name || request.name || request.empId,
+            dates: request.dates,
+            period: request.dates && request.dates.length > 0 ? `${request.dates[0]} bis ${request.dates[request.dates.length - 1]}` : ''
+          },
+          details: {
+            requestId: request.id,
+            previousType: prevRequest.type,
+            newType: cleanUpdates.type
+          }
+        });
       }
       
       let nextAbsences = appData.absences;
@@ -1906,7 +1939,7 @@ const App = () => {
               );
               nextAbsences = { ...nextAbsences, [request.empId]: mergedEmpDates };
           }
-      } else if (request.status === 'approved' && (cleanUpdates.dates || cleanUpdates.vertreter || cleanUpdates.vertreterId || cleanUpdates.substitutes || cleanUpdates.status === 'approved')) {
+      } else if (request.status === 'approved' && (cleanUpdates.dates || cleanUpdates.type || cleanUpdates.vertreter || cleanUpdates.vertreterId || cleanUpdates.substitutes || cleanUpdates.status === 'approved')) {
           // Dates or representatives changed for an approved request, or request newly approved directly
           const newDatesSet = new Set(request.dates || []);
           const existingEmpAbs = nextAbsences[request.empId] || {};
@@ -1961,6 +1994,13 @@ const App = () => {
 
         return { ...prev, requests: newRequests, absences: nextAbsences, vacationStats: newStats };
       });
+
+      if (isTypeSwitch) {
+        toast.success(
+          cleanUpdates.type === 'FZA' ? 'Auf Freizeitausgleich (FZA) umgestellt' : 'Auf Urlaub (U) umgestellt',
+          { position: 'bottom-center', duration: 2500 }
+        );
+      }
 
     } catch (err) {
       console.error(err);
@@ -2180,6 +2220,7 @@ const App = () => {
     canShowCalendarEntry: !isSpokesperson,
     canDeleteRequests: isFullAdmin,
     canApproveRequests: isFullAdmin,
+    canSwitchUrlaubFza: isFullAdmin,
     canSeeAudit: isFullAdmin || isSekretariat || isSpokesperson
   };
 

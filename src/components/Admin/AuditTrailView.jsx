@@ -6,6 +6,7 @@ const ACTION_COLORS = {
   [AUDIT_ACTIONS.REQUEST_APPROVE]: { bg: '#dcfce7', text: '#166534', border: '#bbf7d0', label: 'Genehmigt' },
   [AUDIT_ACTIONS.REQUEST_REJECT]: { bg: '#fee2e2', text: '#991b1b', border: '#fecaca', label: 'Abgelehnt' },
   [AUDIT_ACTIONS.REQUEST_SUBMIT]: { bg: '#e0f2fe', text: '#0369a1', border: '#bae6fd', label: 'Eingereicht' },
+  [AUDIT_ACTIONS.REQUEST_EDIT]: { bg: '#e0f2fe', text: '#075985', border: '#bae6fd', label: 'Antrag geändert' },
   [AUDIT_ACTIONS.REPRESENTATIVE_CHANGE]: { bg: '#fef3c7', text: '#92400e', border: '#fde68a', label: 'Vertreter geändert' },
   [AUDIT_ACTIONS.UNDO_REVERT]: { bg: '#f3e8ff', text: '#6b21a8', border: '#e9d5ff', label: 'Rückgängig (Undo)' },
   [AUDIT_ACTIONS.CALENDAR_ABSENCE_SAVE]: { bg: '#e0e7ff', text: '#3730a3', border: '#c7d2fe', label: 'Kalender: Gespeichert' },
@@ -212,6 +213,7 @@ const AuditTrailView = ({ employees = [], planerType = 'all' }) => {
             <option value={AUDIT_ACTIONS.REQUEST_APPROVE}>Genehmigt</option>
             <option value={AUDIT_ACTIONS.REQUEST_REJECT}>Abgelehnt</option>
             <option value={AUDIT_ACTIONS.REQUEST_SUBMIT}>Eingereicht</option>
+            <option value={AUDIT_ACTIONS.REQUEST_EDIT}>Antrag geändert</option>
             <option value={AUDIT_ACTIONS.REPRESENTATIVE_CHANGE}>Vertreter geändert</option>
             <option value={AUDIT_ACTIONS.CALENDAR_ABSENCE_SAVE}>Kalender: Gespeichert</option>
             <option value={AUDIT_ACTIONS.CALENDAR_ABSENCE_DELETE}>Kalender: Gelöscht</option>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, X, Trash2, FileText, Clock, User, Calendar as CalendarIcon, MessageSquare, ShieldCheck, ShieldAlert, Search, Mail, AlertTriangle } from 'lucide-react';
+import { Check, X, Trash2, FileText, Clock, User, Calendar as CalendarIcon, MessageSquare, ShieldCheck, ShieldAlert, Search, Mail, AlertTriangle, ArrowLeftRight } from 'lucide-react';
 import { generateAndDownloadPDF } from '../../utils/pdfGenerator';
 import { getLastNameSortKey, getRepresentativeIdForDate, isFoaOrOaInPneumo, getSimultaneousRepresentationWarnings, isLoaAutoAdminSupervisor } from '../../utils/calendarUtils';
 import EditRepresentativesModal from './EditRepresentativesModal';
@@ -44,7 +44,7 @@ const RequestsView = ({
     }
   }, [isAdmin, currentUser, planerType]);
 
-  const typeLabel = { U: 'Urlaub', FZA: 'Freizeitausgleich', D: 'Dienstreise', F: 'Fortbildung', S: 'Sonstiges' };
+  const typeLabel = { U: 'Urlaub', V: 'Urlaub', FZA: 'Freizeitausgleich', D: 'Dienstreise', F: 'Fortbildung', S: 'Sonstiges' };
   const statusLabel = {
     pending_vertreter: 'Vertreter-Zustimmung ausstehend',
     pending_supervisor: 'Vorgesetzten-Zustimmung ausstehend',
@@ -179,6 +179,14 @@ const RequestsView = ({
     const isPendingAdmin = perms.canApproveRequests && effectiveStatus === 'pending_admin';
     const canApprove = isPendingVertreterForMe || isPendingSupervisorForMe || isPendingAdmin;
     const showPOCheckbox = subTab === 'po_transfer' || (isAdmin && effectiveStatus === 'approved');
+    const isUrlaubType = req.type === 'U' || req.type === 'V';
+    const isFzaType = req.type === 'FZA';
+    const canSwitchUrlaubFza = Boolean(
+      perms.canSwitchUrlaubFza &&
+      effectiveStatus === 'approved' &&
+      !req.stamps?.po &&
+      (isUrlaubType || isFzaType)
+    );
     const repWarnings = getSimultaneousRepresentationWarnings(req, requests, employees);
 
     return (
@@ -242,9 +250,42 @@ const RequestsView = ({
               )
             )}
           </div>
-          <div className="request-info-row">
-            <Clock size={14} />
-            <span>{typeLabel[req.type] || req.type} {req.text ? `(${req.text})` : ''}</span>
+          <div className="request-info-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Clock size={14} />
+              <span>{typeLabel[req.type] || req.type} {req.text ? `(${req.text})` : ''}</span>
+            </div>
+            {canSwitchUrlaubFza && (
+              <button
+                type="button"
+                title={isUrlaubType ? 'Von Urlaub auf Freizeitausgleich (FZA) umstellen' : 'Von Freizeitausgleich (FZA) auf Urlaub umstellen'}
+                onClick={() => {
+                  const nextType = isUrlaubType ? 'FZA' : 'U';
+                  const currentLabel = isUrlaubType ? 'Urlaub' : 'Freizeitausgleich (FZA)';
+                  const targetLabel = nextType === 'FZA' ? 'Freizeitausgleich (FZA)' : 'Urlaub';
+                  if (confirm(`Wirklich "${getEmpName(req.empId)}" (${formatDateRange(req.dates)}) von ${currentLabel} auf ${targetLabel} ändern?\n\nKalender, PO-PDF und Resturlaub werden automatisch angepasst.`)) {
+                    onUpdateRequest(req.id, { type: nextType });
+                  }
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  fontSize: '0.72rem',
+                  fontWeight: 600,
+                  background: 'rgba(139, 92, 246, 0.08)',
+                  border: '1px solid rgba(139, 92, 246, 0.35)',
+                  padding: '2px 8px',
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  color: '#6d28d9',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                <ArrowLeftRight size={11} />
+                <span>{isUrlaubType ? 'In FZA ändern' : 'In Urlaub ändern'}</span>
+              </button>
+            )}
           </div>
           {(req.vertreter || isAdmin) && (
             <div className="request-info-row" style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', width: '100%', marginTop: '4px' }}>
