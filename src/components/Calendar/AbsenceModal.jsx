@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { getSpecialDayInfo, getLastNameSortKey, getRepresentativeIdForDate, getRotationExemptionInfo, isFoaOrOaInPneumo, isLoaAutoAdminSupervisor, CRITICAL_OA_AREAS, employeeHasSkillKeys, getCriticalAreaWishOverlaps } from '../../utils/calendarUtils';
+import { getSpecialDayInfo, getLastNameSortKey, getRepresentativeIdForDate, getRotationExemptionInfo, isFoaOrOaInPneumo, isLoaAutoAdminSupervisor, CRITICAL_OA_AREAS, employeeHasSkillKeys, getCriticalAreaWishOverlaps, getEmployeeYearVacationQuota } from '../../utils/calendarUtils';
 import Modal from '../UI/Modal';
 
 const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, employees, isAdmin, perms = {}, currentUser, skills = [], absences = {}, requests = [], vacationStats = {}, planerType, rotationData = [] }) => {
@@ -79,7 +79,7 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
 
     const projectedDatesSet = new Set([...currentDatesSet, ...rangeDatesSet]);
     const emp = employees?.find(e => e.id === effectiveEmpId);
-    const quota = (emp?.vacationQuotas && emp.vacationQuotas[year]) ?? (parseInt(year) > 2026 ? 30 : (emp?.vacationQuota ?? 30));
+    const quota = getEmployeeYearVacationQuota(emp, year).quota;
 
     return {
       daysInRange: rangeDatesSet.size,

@@ -446,3 +446,248 @@ export const getCriticalAreaWishOverlaps = ({
 
   return overlaps.sort((a, b) => getLastNameSortKey(a.empName).localeCompare(getLastNameSortKey(b.empName), 'de'));
 };
+
+/**
+ * Counts full employment months inside a calendar year (inclusive) per § 26 Abs. 2 lit. b TV-Ärzte / § 5 BUrlG.
+ */
+export const countFullEmploymentMonthsInYear = (entryDate, exitDate, year) => {
+  const y = Number(year);
+  const yearStart = `${y}-01-01`;
+  const yearEnd = `${y}-12-31`;
+  const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+
+  const cleanEntry = typeof entryDate === 'string' && isoRe.test(entryDate.trim()) ? entryDate.trim() : '';
+  const cleanExit = typeof exitDate === 'string' && isoRe.test(exitDate.trim()) ? exitDate.trim() : '';
+
+  const effStart = cleanEntry && cleanEntry > yearStart ? cleanEntry : yearStart;
+  const effEnd = cleanExit && cleanExit < yearEnd ? cleanExit : yearEnd;
+
+  if (effStart > effEnd) return 0;
+  if (effStart === yearStart && effEnd === yearEnd) return 12;
+
+  const [sy, sm, sd] = effStart.split('-').map(Number);
+  let fullMonths = 0;
+
+  for (let m = 1; m <= 12; m++) {
+    const totalZeroIdx = (sm - 1) + m;
+    const ty = sy + Math.floor(totalZeroIdx / 12);
+    const tm = (totalZeroIdx % 12) + 1;
+    const lastDayOfTarget = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
+    const td = Math.min(sd, lastDayOfTarget);
+    const periodEndIso = new Date(Date.UTC(ty, tm - 1, td - 1)).toISOString().split('T')[0];
+
+    if (periodEndIso <= effEnd) {
+      fullMonths = m;
+    } else {
+      break;
+    }
+  }
+
+  return fullMonths;
+};
+
+/**
+ * Computes annual vacation entitlement for an employee in a given year.
+ * Starting 2027, manual overrides are locked/ignored and entitlement is always derived
+ * automatically from 30 full-year workdays, pro-rated by full employment months (entryDate / exitDate)
+ * and rounded up from 0.5 (§ 26 TV-Ärzte / § 5 Abs. 2 BUrlG).
+ */
+export const getEmployeeYearVacationQuota = (emp, year, baseAnnualQuota = 30) => {
+  const y = Number(year);
+  const yearStr = String(y);
+  const isLocked = y >= 2027;
+  const fullMonths = countFullEmploymentMonthsInYear(emp?.entryDate, emp?.exitDate, y);
+  const proRataQuota =
+    fullMonths >= 12
+      ? baseAnnualQuota
+      : fullMonths <= 0
+      ? 0
+      : Math.floor((baseAnnualQuota * fullMonths) / 12 + 0.5);
+
+  if (isLocked) {
+    return {
+      quota: proRataQuota,
+      baseQuota: baseAnnualQuota,
+      fullMonths,
+      isProRata: fullMonths < 12,
+      isLocked: true,
+      source: fullMonths < 12 ? 'auto_pro_rata' : 'auto_full'
+    };
+  }
+
+  if (emp?.vacationQuotas && emp.vacationQuotas[yearStr] !== undefined) {
+    return {
+      quota: Number(emp.vacationQuotas[yearStr]),
+      baseQuota: baseAnnualQuota,
+      fullMonths,
+      isProRata: false,
+      isLocked: false,
+      source: 'manual_year'
+    };
+  }
+  if (emp?.vacationQuota !== undefined) {
+    return {
+      quota: Number(emp.vacationQuota),
+      baseQuota: baseAnnualQuota,
+      fullMonths,
+      isProRata: false,
+      isLocked: false,
+      source: 'manual_legacy'
+    };
+  }
+
+  return {
+    quota: proRataQuota,
+    baseQuota: baseAnnualQuota,
+    fullMonths,
+    isProRata: fullMonths < 12,
+    isLocked: false,
+    source: fullMonths < 12 ? 'auto_pro_rata' : 'auto_full'
+  };
+};
+
+/**
+ * Calculates exact annual vacation metrics for one employee for a given calendar year
+ * (workdays only, excluding weekends & Bavarian holidays, deduplicated across absences & requests).
+ */
+export const calculateEmployeeYearVacationSummary = ({
+  emp,
+  year,
+  absences = {},
+  requests = []
+}) => {
+  const yearStr = String(year);
+  const holidays = getBavarianHolidays(Number(year));
+
+  const isWorkdayInYear = (dateStr) => {
+    if (!dateStr || !dateStr.startsWith(`${yearStr}-`)) return false;
+    if (holidays[dateStr]) return false;
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    return dow !== 0 && dow !== 6;
+  };
+
+  const confirmedDates = new Set();
+  const pendingDates = new Set();
+  const wishDates = new Set();
+
+  const empAbs = (absences && absences[emp.id]) || {};
+  Object.entries(empAbs).forEach(([dateStr, entry]) => {
+    if (!isWorkdayInYear(dateStr)) return;
+    const type = typeof entry === 'object' ? entry.type : entry;
+    const status = typeof entry === 'object' ? entry.status : 'confirmed';
+    if (status === 'rejected') return;
+    if (type === 'U' || type === 'V') {
+      if (status === 'wish') wishDates.add(dateStr);
+      else confirmedDates.add(dateStr);
+    }
+  });
+
+  (requests || []).forEach((r) => {
+    if (!r || r.empId !== emp.id || (r.type !== 'U' && r.type !== 'V')) return;
+    if (r.status === 'approved') {
+      (r.dates || []).forEach((d) => {
+        if (isWorkdayInYear(d)) confirmedDates.add(d);
+      });
+    } else if (r.status && r.status.startsWith('pending')) {
+      (r.dates || []).forEach((d) => {
+        if (isWorkdayInYear(d) && !confirmedDates.has(d)) pendingDates.add(d);
+      });
+    }
+  });
+
+  const wishOnlyCount = Array.from(wishDates).filter((d) => !confirmedDates.has(d) && !pendingDates.has(d)).length;
+  const quotaInfo = getEmployeeYearVacationQuota(emp, year);
+  const quota = quotaInfo.quota;
+
+  const confirmedDays = confirmedDates.size;
+  const pendingDays = pendingDates.size;
+  const committedDays = confirmedDays + pendingDays;
+  const remainingDays = Math.max(0, quota - committedDays);
+  const rawBalance = quota - confirmedDays;
+  const pctCommitted = quota > 0 ? Math.round((committedDays / quota) * 100) : 0;
+
+  return {
+    year: Number(year),
+    quota,
+    fullMonths: quotaInfo.fullMonths,
+    isProRata: quotaInfo.isProRata,
+    isQuotaLocked: quotaInfo.isLocked,
+    confirmedDays,
+    pendingDays,
+    committedDays,
+    wishDays: wishOnlyCount,
+    remainingDays,
+    rawBalance,
+    pctCommitted
+  };
+};
+
+/**
+ * Generates an individualized, BAG/EuGH-aligned vacation expiry notice text for an employee.
+ */
+export const buildIndividualVacationNoticeText = ({
+  empName,
+  year,
+  quota,
+  isProRata = false,
+  fullMonths = 12,
+  confirmedDays,
+  pendingDays = 0,
+  wishDays = 0,
+  remainingDays,
+  appUrl,
+  customNote = ''
+}) => {
+  const todayFormatted = new Date().toLocaleDateString('de-DE', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric'
+  });
+
+  const proRataSuffix = isProRata ? ` (anteilig für ${fullMonths}/12 Monate)` : '';
+
+  const lines = [
+    `Hallo ${empName},`,
+    '',
+    `hiermit erhalten Sie Ihren aktuellen individuellen Urlaubsstand für das Kalenderjahr ${year} (Stand: ${todayFormatted}):`,
+    '',
+    `• Jahresurlaubsanspruch ${year}: ${quota} Arbeitstage${proRataSuffix}`,
+    `• Verbindlich genehmigt / genommen: ${confirmedDays} Arbeitstage`
+  ];
+
+  if (pendingDays > 0) {
+    lines.push(`• Aktuell in Beantragung (noch offen): ${pendingDays} Arbeitstage`);
+  }
+  lines.push(`• Noch nicht verbindlich beantragter Resturlaub ${year}: ${remainingDays} Arbeitstage`);
+
+  if (wishDays > 0) {
+    lines.push(
+      `• Hinweis: ${wishDays} Arbeitstag(e) sind derzeit nur als unverbindlicher Urlaubswunsch (Vorplanung) eingetragen und gelten noch nicht als beantragter Urlaub.`
+    );
+  }
+
+  lines.push(
+    '',
+    `Bitte beantragen und nehmen Sie Ihre noch offenen ${remainingDays} Urlaubstage rechtzeitig im laufenden Kalenderjahr ${year}.`,
+    '',
+    `Wichtiger Hinweis zum Urlaubsverfall: Nach den gesetzlichen und tarifvertraglichen Regelungen (§ 7 Abs. 3 BUrlG / TV-Ärzte) verfällt nicht beantragter bzw. nicht genommener Jahresurlaub grundsätzlich mit Ablauf des 31.12.${year}, sofern keine dringenden betrieblichen Gründe (z. B. abgelehnter Urlaubsantrag) oder in Ihrer Person liegenden Gründe (z. B. Arbeitsunfähigkeit) entgegenstehen.`,
+    '',
+    'Sollten dienstliche Gründe einer Urlaubsplanung entgegenstehen oder der oben genannte Urlaubsanspruch aus Ihrer Sicht abweichen, melden Sie sich bitte frühzeitig beim Leitenden Oberarzt bzw. im Sekretariat.'
+  );
+
+  if (customNote && customNote.trim()) {
+    lines.push('', `Zusätzlicher Hinweis: ${customNote.trim()}`);
+  }
+
+  if (appUrl) {
+    lines.push('', `Zum Urlaubsplaner: ${appUrl}`);
+  }
+
+  lines.push('', 'Viele Grüße', 'Urlaubsplanung Klinik und Poliklinik für Innere Medizin II');
+
+  return {
+    subject: `Wichtiger Hinweis zu Ihrem Resturlaub ${year} (noch ${remainingDays} Tage offen)`,
+    body: lines.join('\n')
+  };
+};

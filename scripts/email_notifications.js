@@ -1,4 +1,6 @@
 import nodemailer from 'nodemailer';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const FIREBASE_API_KEY = process.env.FIREBASE_API_KEY;
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID;
@@ -95,7 +97,7 @@ function toFirestore(obj) {
     return fields;
 }
 
-async function fetchFirestoreDocument(path) {
+async function fetchFirestoreDocument(path, { silentNotFound = false } = {}) {
     const token = await getAuthToken();
     const params = new URLSearchParams();
     if (FIREBASE_API_KEY) params.set('key', FIREBASE_API_KEY);
@@ -109,6 +111,7 @@ async function fetchFirestoreDocument(path) {
 
     const res = await fetch(url, { headers });
     if (!res.ok) {
+        if (res.status === 404 && silentNotFound) return null;
         if (res.status === 403 || res.status === 401) {
             console.error(`Permission denied fetching document ${path}. Check Firestore rules and Auth.`);
         } else {
@@ -199,6 +202,34 @@ async function updateFirestoreDocument(collectionId, docId, fieldsToUpdate) {
     return true;
 }
 
+async function createFirestoreDocument(collectionId, fieldsObj) {
+    const token = await getAuthToken();
+    const params = new URLSearchParams();
+    if (FIREBASE_API_KEY) params.set('key', FIREBASE_API_KEY);
+    const qs = params.toString();
+    const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${collectionId}${qs ? `?${qs}` : ''}`;
+
+    const headers = {
+        'Content-Type': 'application/json',
+        'Referer': 'https://lateina.github.io/',
+        'Origin': 'https://lateina.github.io'
+    };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ fields: toFirestore(fieldsObj) })
+    });
+    if (!res.ok) {
+        const err = await res.text();
+        console.error(`Error creating document in ${collectionId}:`, err);
+        return null;
+    }
+    const data = await res.json();
+    return data?.name ? data.name.split('/').pop() : true;
+}
+
 const transporter = nodemailer.createTransport({
     host: 'smtp.gmail.com',
     port: 465,
@@ -212,16 +243,355 @@ const transporter = nodemailer.createTransport({
 async function sendEmail(to, subject, text, footer = '-- Automatische Benachrichtigung vom Urlaubsplaner') {
     if (!isValidEmail(to)) {
         console.warn(`  → Skipped sending email to invalid address: "${to}"`);
-        return false;
+        return { ok: false, messageId: null };
     }
-    await transporter.sendMail({
+    const info = await transporter.sendMail({
         from: `"Urlaubsplaner" <${GMAIL_USER}>`,
         to,
         subject,
         text: text + '\n\n' + footer
     });
-    console.log(`  → Email sent to ${to}: ${subject}`);
-    return true;
+    console.log(`  → Email sent to ${to}: ${subject} (messageId: ${info?.messageId || 'n/a'})`);
+    return { ok: true, messageId: info?.messageId || null };
+}
+
+export function getBavarianHolidays(year) {
+    const y = Number(year);
+    const a = y % 19;
+    const b = Math.floor(y / 100);
+    const c = y % 100;
+    const d = Math.floor(b / 4);
+    const e = b % 4;
+    const f = Math.floor((b + 8) / 25);
+    const g = Math.floor((b - f + 1) / 3);
+    const h = (19 * a + b - d - g + 15) % 30;
+    const i = Math.floor(c / 4);
+    const k = c % 4;
+    const l = (32 + 2 * e + 2 * i - h - k) % 7;
+    const m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const month = Math.floor((h + l - 7 * m + 114) / 31);
+    const day = ((h + l - 7 * m + 114) % 31) + 1;
+    const easterUtc = Date.UTC(y, month - 1, day);
+    const addDays = (n) => new Date(easterUtc + n * 86400000).toISOString().split('T')[0];
+
+    return {
+        [`${y}-01-01`]: 'Neujahr',
+        [`${y}-01-06`]: 'Hl. 3 Könige',
+        [`${y}-05-01`]: 'Tag der Arbeit',
+        [`${y}-08-15`]: 'Mariä Himmelfahrt',
+        [`${y}-10-03`]: 'Tag d. dt. Einheit',
+        [`${y}-11-01`]: 'Allerheiligen',
+        [`${y}-12-25`]: '1. Weihnachtstag',
+        [`${y}-12-26`]: '2. Weihnachtstag',
+        [addDays(-2)]: 'Karfreitag',
+        [addDays(1)]: 'Ostermontag',
+        [addDays(39)]: 'Christi Himmelfahrt',
+        [addDays(50)]: 'Pfingstmontag',
+        [addDays(60)]: 'Fronleichnam'
+    };
+}
+
+export function getBerlinDateParts(date = new Date()) {
+    const iso = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Europe/Berlin',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).format(date);
+    const [year, month, day] = iso.split('-').map(Number);
+    const formattedDE = `${String(day).padStart(2, '0')}.${String(month).padStart(2, '0')}.${year}`;
+    return { iso, year, month, day, formattedDE };
+}
+
+/**
+ * Resolves the active automatic vacation notice stage for a given calendar date.
+ * Automatic notices start in 2027 so no unintended 2026 notices are sent during Dec 2026.
+ */
+export function resolveVacationNoticeStage(year, month, day) {
+    if (Number(year) < 2027) return null;
+    if (month >= 5 && month < 7) {
+        return {
+            id: 'stage1_may',
+            label: 'Stufe 1 (Mai – Planungs-Erinnerung)',
+            isFormal: false,
+            minPctCommitted: 50
+        };
+    }
+    if (month >= 7 && month < 9) {
+        return {
+            id: 'stage1_jul',
+            label: 'Stufe 1b (Juli – Planungs-Erinnerung)',
+            isFormal: false,
+            minPctCommitted: 50
+        };
+    }
+    if (month === 9 || (month === 10 && day < 15)) {
+        return {
+            id: 'stage2_sep',
+            label: 'Stufe 2 (September – 1. individueller Verfallshinweis)',
+            isFormal: true
+        };
+    }
+    if ((month === 10 && day >= 15) || (month === 11 && day < 15)) {
+        return {
+            id: 'stage3_oct',
+            label: 'Stufe 3 (Oktober – 2. individueller Verfallshinweis)',
+            isFormal: true
+        };
+    }
+    if ((month === 11 && day >= 15) || month === 12) {
+        return {
+            id: 'stage4_nov',
+            label: 'Stufe 4 (November – Letzter individueller Verfallshinweis)',
+            isFormal: true
+        };
+    }
+    return null;
+}
+
+export function countFullEmploymentMonthsInYear(entryDate, exitDate, year) {
+    const y = Number(year);
+    const yearStart = `${y}-01-01`;
+    const yearEnd = `${y}-12-31`;
+    const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+
+    const cleanEntry = typeof entryDate === 'string' && isoRe.test(entryDate.trim()) ? entryDate.trim() : '';
+    const cleanExit = typeof exitDate === 'string' && isoRe.test(exitDate.trim()) ? exitDate.trim() : '';
+
+    const effStart = cleanEntry && cleanEntry > yearStart ? cleanEntry : yearStart;
+    const effEnd = cleanExit && cleanExit < yearEnd ? cleanExit : yearEnd;
+
+    if (effStart > effEnd) return 0;
+    if (effStart === yearStart && effEnd === yearEnd) return 12;
+
+    const [sy, sm, sd] = effStart.split('-').map(Number);
+    let fullMonths = 0;
+
+    for (let m = 1; m <= 12; m++) {
+        const totalZeroIdx = (sm - 1) + m;
+        const ty = sy + Math.floor(totalZeroIdx / 12);
+        const tm = (totalZeroIdx % 12) + 1;
+        const lastDayOfTarget = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
+        const td = Math.min(sd, lastDayOfTarget);
+        const periodEndIso = new Date(Date.UTC(ty, tm - 1, td - 1)).toISOString().split('T')[0];
+
+        if (periodEndIso <= effEnd) {
+            fullMonths = m;
+        } else {
+            break;
+        }
+    }
+
+    return fullMonths;
+}
+
+export function getEmployeeYearVacationQuota(emp, year, baseAnnualQuota = 30) {
+    const y = Number(year);
+    const yearStr = String(y);
+    const isLocked = y >= 2027;
+    const fullMonths = countFullEmploymentMonthsInYear(emp?.entryDate, emp?.exitDate, y);
+    const proRataQuota = fullMonths >= 12
+        ? baseAnnualQuota
+        : (fullMonths <= 0 ? 0 : Math.floor((baseAnnualQuota * fullMonths) / 12 + 0.5));
+
+    if (isLocked) {
+        return {
+            quota: proRataQuota,
+            baseQuota: baseAnnualQuota,
+            fullMonths,
+            isProRata: fullMonths < 12,
+            isLocked: true
+        };
+    }
+    if (emp?.vacationQuotas && emp.vacationQuotas[yearStr] !== undefined) {
+        return {
+            quota: Number(emp.vacationQuotas[yearStr]),
+            baseQuota: baseAnnualQuota,
+            fullMonths,
+            isProRata: false,
+            isLocked: false
+        };
+    }
+    if (emp?.vacationQuota !== undefined) {
+        return {
+            quota: Number(emp.vacationQuota),
+            baseQuota: baseAnnualQuota,
+            fullMonths,
+            isProRata: false,
+            isLocked: false
+        };
+    }
+    return {
+        quota: proRataQuota,
+        baseQuota: baseAnnualQuota,
+        fullMonths,
+        isProRata: fullMonths < 12,
+        isLocked: false
+    };
+}
+
+export function calculateLiveYearVacation(emp, year, absenceDocs = [], allRequests = []) {
+    const yearStr = String(year);
+    const holidays = getBavarianHolidays(Number(year));
+
+    const isWorkdayInYear = (dateStr) => {
+        if (!dateStr || !dateStr.startsWith(`${yearStr}-`)) return false;
+        if (holidays[dateStr]) return false;
+        const [y, m, d] = dateStr.split('-').map(Number);
+        const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+        return dow !== 0 && dow !== 6;
+    };
+
+    const confirmedDates = new Set();
+    const pendingDates = new Set();
+    const wishDates = new Set();
+
+    for (const doc of absenceDocs) {
+        const docEmpId = doc.empId || String(doc.id || '').replace(/^(oa|ass)_/, '');
+        if (docEmpId !== emp.id) continue;
+        const datesMap = doc.dates && typeof doc.dates === 'object' ? doc.dates : {};
+        for (const [dateStr, entry] of Object.entries(datesMap)) {
+            if (!isWorkdayInYear(dateStr)) continue;
+            const type = typeof entry === 'object' ? entry?.type : entry;
+            const status = typeof entry === 'object' ? entry?.status : 'confirmed';
+            if (status === 'rejected') continue;
+            if (type === 'U' || type === 'V') {
+                if (status === 'wish') wishDates.add(dateStr);
+                else confirmedDates.add(dateStr);
+            }
+        }
+    }
+
+    for (const req of allRequests) {
+        if (!req || req.empId !== emp.id || (req.type !== 'U' && req.type !== 'V')) continue;
+        if (req.status === 'approved') {
+            for (const d of (req.dates || [])) {
+                if (isWorkdayInYear(d)) confirmedDates.add(d);
+            }
+        } else if (req.status && req.status.startsWith('pending')) {
+            for (const d of (req.dates || [])) {
+                if (isWorkdayInYear(d) && !confirmedDates.has(d)) pendingDates.add(d);
+            }
+        }
+    }
+
+    const wishDays = Array.from(wishDates).filter(d => !confirmedDates.has(d) && !pendingDates.has(d)).length;
+    const quotaInfo = getEmployeeYearVacationQuota(emp, year);
+    const quota = quotaInfo.quota;
+
+    const confirmedDays = confirmedDates.size;
+    const pendingDays = pendingDates.size;
+    const committedDays = confirmedDays + pendingDays;
+    const remainingDays = Math.max(0, quota - committedDays);
+    const pctCommitted = quota > 0 ? Math.round((committedDays / quota) * 100) : 0;
+
+    return {
+        year: Number(year),
+        quota,
+        fullMonths: quotaInfo.fullMonths,
+        isProRata: quotaInfo.isProRata,
+        confirmedDays,
+        pendingDays,
+        committedDays,
+        wishDays,
+        remainingDays,
+        pctCommitted
+    };
+}
+
+function getEmployeePlanerMeta(emp) {
+    const groups = Array.isArray(emp?.groups) ? emp.groups : (emp?.group ? [emp.group] : []);
+    const isFOA = groups.includes('skill_funktionsoberarzt');
+    const isOA = emp?.role === 'Oberarzt' || emp?.isOberarzt === true || emp?.id === 'maier' || isFOA;
+    return {
+        planerType: isOA ? 'oa' : 'ass',
+        appUrl: isOA
+            ? 'https://lateina.github.io/urlaubsplaner-v2/'
+            : 'https://lateina.github.io/urlaubsplaner-v2/assistenz.html'
+    };
+}
+
+export function buildVacationNoticeEmail({ empName, year, summary, stage, todayFormattedDE, appUrl, customNote = '' }) {
+    const { quota, confirmedDays, pendingDays, remainingDays, wishDays, isProRata, fullMonths } = summary;
+    const isFormal = Boolean(stage?.isFormal);
+    const proRataSuffix = isProRata ? ` (anteilig für ${fullMonths}/12 Monate)` : '';
+
+    if (!isFormal) {
+        const lines = [
+            `Hallo ${empName},`,
+            '',
+            `hiermit eine freundliche Erinnerung zur frühzeitigen Planung Ihres Jahresurlaubs ${year} (Stand: ${todayFormattedDE}):`,
+            '',
+            `• Jahresurlaubsanspruch ${year}: ${quota} Arbeitstage${proRataSuffix}`,
+            `• Bereits genehmigt / genommen: ${confirmedDays} Arbeitstage`
+        ];
+        if (pendingDays > 0) {
+            lines.push(`• Aktuell in Beantragung (noch offen): ${pendingDays} Arbeitstage`);
+        }
+        lines.push(`• Noch nicht verbindlich beantragter Resturlaub ${year}: ${remainingDays} Arbeitstage`);
+        if (wishDays > 0) {
+            lines.push(`• Hinweis: ${wishDays} Arbeitstag(e) sind derzeit nur als unverbindlicher Urlaubswunsch (Vorplanung) markiert und noch nicht verbindlich beantragt.`);
+        }
+        lines.push(
+            '',
+            `Sie haben bislang weniger als 50 % Ihres Jahresurlaubs ${year} verbindlich verplant. Bitte planen und beantragen Sie Ihren verbleibenden Urlaub möglichst frühzeitig im Urlaubsplaner, damit eine gleichmäßige Verteilung über das Jahr und die Vertretungssicherheit gewährleistet bleiben.`,
+            '',
+            `Zum Urlaubsplaner: ${appUrl}`,
+            '',
+            'Viele Grüße',
+            'Urlaubsplanung Klinik und Poliklinik für Innere Medizin II'
+        );
+        return {
+            subject: `Urlaubsplanung ${year}: Bitte Resturlaub frühzeitig einplanen (${remainingDays} Tage offen)`,
+            body: lines.join('\n')
+        };
+    }
+
+    const urgencyPrefix = stage.id === 'stage4_nov'
+        ? 'Letzter wichtiger Hinweis'
+        : (stage.id === 'stage3_oct' ? 'Erneuter wichtiger Hinweis' : 'Wichtiger Hinweis');
+
+    const lines = [
+        `Hallo ${empName},`,
+        '',
+        `hiermit erhalten Sie Ihren aktuellen individuellen Urlaubsstand für das Kalenderjahr ${year} (Stand: ${todayFormattedDE}):`,
+        '',
+        `• Jahresurlaubsanspruch ${year}: ${quota} Arbeitstage${proRataSuffix}`,
+        `• Verbindlich genehmigt / genommen: ${confirmedDays} Arbeitstage`
+    ];
+    if (pendingDays > 0) {
+        lines.push(`• Aktuell in Beantragung (noch offen): ${pendingDays} Arbeitstage`);
+    }
+    lines.push(`• Noch nicht verbindlich beantragter Resturlaub ${year}: ${remainingDays} Arbeitstage`);
+    if (wishDays > 0) {
+        lines.push(`• Hinweis: ${wishDays} Arbeitstag(e) sind derzeit nur als unverbindlicher Urlaubswunsch (Vorplanung) eingetragen und gelten noch nicht als beantragter Urlaub.`);
+    }
+
+    lines.push(
+        '',
+        `Bitte beantragen und nehmen Sie Ihre noch offenen ${remainingDays} Urlaubstage rechtzeitig im laufenden Kalenderjahr ${year}.`,
+        '',
+        `Wichtiger Hinweis zum Urlaubsverfall: Nach den gesetzlichen und tarifvertraglichen Regelungen (§ 7 Abs. 3 BUrlG / TV-Ärzte) verfällt nicht beantragter bzw. nicht genommener Jahresurlaub grundsätzlich mit Ablauf des 31.12.${year}, sofern keine dringenden betrieblichen Gründe (z. B. abgelehnter Urlaubsantrag) oder in Ihrer Person liegenden Gründe (z. B. Arbeitsunfähigkeit) entgegenstehen.`,
+        '',
+        'Sollten dienstliche Gründe einer Urlaubsplanung entgegenstehen oder der oben genannte Urlaubsanspruch aus Ihrer Sicht abweichen, melden Sie sich bitte frühzeitig beim Leitenden Oberarzt bzw. im Sekretariat.'
+    );
+
+    if (customNote && customNote.trim()) {
+        lines.push('', `Zusätzlicher Hinweis: ${customNote.trim()}`);
+    }
+
+    lines.push(
+        '',
+        `Zum Urlaubsplaner: ${appUrl}`,
+        '',
+        'Viele Grüße',
+        'Urlaubsplanung Klinik und Poliklinik für Innere Medizin II'
+    );
+
+    return {
+        subject: `${urgencyPrefix} zu Ihrem Resturlaub ${year} (noch ${remainingDays} Tage offen)`,
+        body: lines.join('\n')
+    };
 }
 
 function fmtDates(dates) {
@@ -296,6 +666,33 @@ async function run() {
     console.log('Fetching Errors from Firestore...');
     const allErrors = await fetchFirestoreCollection('up_errors');
     console.log(`Found ${allErrors.length} error reports in Firestore.`);
+
+    // 2.6 Fetch ALL absences from Firestore (with full pagination) for exact live vacation counts
+    console.log('Fetching Absences from Firestore...');
+    const allAbsenceDocs = await fetchFirestoreCollection('up_absences');
+    console.log(`Found ${allAbsenceDocs.length} absence documents in Firestore.`);
+
+    // 2.7 Fetch current month rotation to identify employees currently on Elternzeit
+    const berlinToday = getBerlinDateParts(new Date());
+    const todayStr = berlinToday.iso;
+    const currentYear = berlinToday.year;
+    const currentMonth = berlinToday.month;
+    const currentDay = berlinToday.day;
+    const elternzeitEmpIds = new Set();
+    const rotMonthKey = `month_${currentYear}_${String(currentMonth).padStart(2, '0')}`;
+    const currentRotationDoc = await fetchFirestoreDocument(`rotations_v2/${rotMonthKey}`, { silentNotFound: true });
+    if (currentRotationDoc?.assignments && typeof currentRotationDoc.assignments === 'object') {
+        for (const [areaKey, tokenList] of Object.entries(currentRotationDoc.assignments)) {
+            if (areaKey.includes('_month_') || !/eltern/i.test(areaKey)) continue;
+            if (!Array.isArray(tokenList)) continue;
+            for (const token of tokenList) {
+                if (token?.mitarbeiter_id) elternzeitEmpIds.add(token.mitarbeiter_id);
+            }
+        }
+    }
+    if (elternzeitEmpIds.size > 0) {
+        console.log(`Identified ${elternzeitEmpIds.size} employee(s) currently in Elternzeit (${rotMonthKey}).`);
+    }
 
     const adminDigest = [];
     const sekrDigest = [];
@@ -508,60 +905,265 @@ async function run() {
         }
     }
 
-    // --- Monthly Vacation Reminder Logic ---
-    const today = new Date();
-    const todayStr = today.toISOString().split('T')[0];
-    const currentYear = today.getFullYear();
-    const currentMonthStr = `${currentYear}-${today.getMonth()}`;
+    // --- Staged Individualized Vacation Notices & Manual Admin Queue ---
+    let emailFailures = 0;
 
-    if (configData.lastVacationReminderMonth !== currentMonthStr) {
-        console.log('--- Checking Monthly Vacation Reminders ---');
-        const stats = configData.vacationStats || {};
-        const lowUsageEmployees = [];
+    const vacationNoticeLog = (configData.vacationNoticeLog && typeof configData.vacationNoticeLog === 'object')
+        ? JSON.parse(JSON.stringify(configData.vacationNoticeLog))
+        : {};
+    let noticeLogDirty = false;
+
+    const rawQueue = Array.isArray(configData.queuedVacationNotices) ? configData.queuedVacationNotices : [];
+    const remainingQueue = [];
+    let queueDirty = false;
+    const manualSentSummary = [];
+    const manualSkippedSummary = [];
+
+    // A. Process manually queued individualized notices from Admin UI (any year)
+    if (rawQueue.length > 0) {
+        console.log(`--- Processing ${rawQueue.length} manually queued vacation notice(s) ---`);
+        for (const item of rawQueue) {
+            const emp = allEmployees.find(e => e.id === item?.empId);
+            const targetYear = Number(item?.year) || currentYear;
+            if (!emp) {
+                queueDirty = true;
+                manualSkippedSummary.push(`• ${item?.empId || 'Unbekannt'} (${targetYear}): Mitarbeiter nicht gefunden`);
+                continue;
+            }
+            const summary = calculateLiveYearVacation(emp, targetYear, allAbsenceDocs, allRequests);
+            if (summary.remainingDays <= 0) {
+                queueDirty = true;
+                manualSkippedSummary.push(`• ${emp.name} (${targetYear}): 0 Resttage offen – kein Hinweis erforderlich`);
+                continue;
+            }
+            if (!isValidEmail(emp.email)) {
+                queueDirty = true;
+                manualSkippedSummary.push(`• ${emp.name} (${targetYear}): keine gültige E-Mail-Adresse hinterlegt`);
+                continue;
+            }
+
+            const { planerType: empPlanerType, appUrl } = getEmployeePlanerMeta(emp);
+            const manualStage = {
+                id: 'manual_admin',
+                label: 'Manueller individueller Verfallshinweis (Admin)',
+                isFormal: true
+            };
+            const { subject, body } = buildVacationNoticeEmail({
+                empName: emp.name,
+                year: targetYear,
+                summary,
+                stage: manualStage,
+                todayFormattedDE: berlinToday.formattedDE,
+                appUrl,
+                customNote: item.customNote || ''
+            });
+
+            try {
+                const sent = await sendEmail(
+                    emp.email.trim(),
+                    subject,
+                    body,
+                    '-- Dokumentierter Resturlaubshinweis (Urlaubsplaner Klinik und Poliklinik für Innere Medizin II)'
+                );
+                if (sent.ok) {
+                    const now = new Date();
+                    const auditDocId = await createFirestoreDocument('up_audit_log', {
+                        createdAt: now.toISOString(),
+                        timestamp: now.getTime(),
+                        actor: {
+                            uid: 'system_mailer',
+                            name: item.requestedBy ? `${item.requestedBy} (via Mailer)` : 'Administrator (via Mailer)',
+                            role: 'Admin',
+                            planerType: empPlanerType
+                        },
+                        action: 'VACATION_EXPIRY_NOTICE',
+                        actionLabel: `Individueller Verfallshinweis ${targetYear} (Manuell)`,
+                        target: {
+                            empId: emp.id,
+                            empName: emp.name,
+                            dates: [],
+                            period: `Urlaubsjahr ${targetYear}`
+                        },
+                        details: {
+                            year: targetYear,
+                            stageId: manualStage.id,
+                            stageLabel: manualStage.label,
+                            trigger: 'manual_admin_queue',
+                            requestedBy: item.requestedBy || 'Administrator',
+                            recipientEmail: emp.email.trim(),
+                            quota: summary.quota,
+                            confirmedDays: summary.confirmedDays,
+                            pendingDays: summary.pendingDays,
+                            wishDays: summary.wishDays,
+                            remainingDays: summary.remainingDays,
+                            deadline: `31.12.${targetYear}`,
+                            smtpMessageId: sent.messageId || '',
+                            customNote: item.customNote || ''
+                        }
+                    });
+                    if (!auditDocId) {
+                        console.warn(`  → Warning: Failed writing audit log for manual notice to ${emp.name}`);
+                    }
+                    queueDirty = true;
+                    manualSentSummary.push(
+                        `• ${emp.name} (${targetYear}): ${summary.confirmedDays}/${summary.quota} gen., ${summary.remainingDays} Resttage offen → ${emp.email.trim()}`
+                    );
+                } else {
+                    remainingQueue.push(item);
+                }
+            } catch (e) {
+                emailFailures += 1;
+                remainingQueue.push(item);
+                console.error(`Error sending manual vacation notice to ${emp.name} (${emp.email}):`, e.message);
+            }
+        }
+    }
+
+    if (manualSentSummary.length > 0 || manualSkippedSummary.length > 0) {
+        const parts = [];
+        if (manualSentSummary.length > 0) {
+            parts.push(`[Manuelle Resturlaubshinweise versendet & im Audit Trail dokumentiert]\n${manualSentSummary.join('\n')}`);
+        }
+        if (manualSkippedSummary.length > 0) {
+            parts.push(`[Vorgemerkte Hinweise übersprungen]\n${manualSkippedSummary.join('\n')}`);
+        }
+        adminDigest.push(parts.join('\n\n'));
+    }
+
+    // B. Automatic Staged Schedule (active automatically starting 2027)
+    const activeStage = resolveVacationNoticeStage(currentYear, currentMonth, currentDay);
+    if (activeStage) {
+        const stageKey = `${currentYear}_${activeStage.id}`;
+        if (!vacationNoticeLog[stageKey] || typeof vacationNoticeLog[stageKey] !== 'object') {
+            vacationNoticeLog[stageKey] = {};
+        }
+        console.log(`--- Checking Automatic Vacation Notices: ${activeStage.label} (${stageKey}) ---`);
+
+        const autoSentList = [];
+        const autoMissingEmailList = [];
 
         for (const emp of allEmployees) {
             if (isSystemOrInactiveEmployee(emp, todayStr)) continue;
+            if (emp.id === 'maier') continue; // Chefarzt excluded from automatic reminders
+            if (elternzeitEmpIds.has(emp.id)) continue; // Elternzeit excluded
+            if (vacationNoticeLog[stageKey][emp.id]) continue; // Already sent in this stage
 
-            const empStats = stats[emp.id] || { total: 0, quota: 30 };
-            const used = empStats.total || 0;
-            const quota = empStats.quota || 30;
-            const percentage = (used / quota) * 100;
+            const summary = calculateLiveYearVacation(emp, currentYear, allAbsenceDocs, allRequests);
+            if (summary.remainingDays <= 0) continue;
 
-            if (percentage < 50) {
-                lowUsageEmployees.push({ name: emp.name, used, quota, email: emp.email });
+            if (!activeStage.isFormal) {
+                const threshold = activeStage.minPctCommitted ?? 50;
+                if (summary.pctCommitted >= threshold) continue;
+            }
 
-                if (isValidEmail(emp.email)) {
-                    const userAppUrl = (emp.role === 'Oberarzt' || emp.isOberarzt || emp.id === 'maier')
-                        ? 'https://lateina.github.io/urlaubsplaner-v2/'
-                        : 'https://lateina.github.io/urlaubsplaner-v2/assistenz.html';
-                    queuePersonItem(
-                        emp.email,
-                        emp.name,
-                        `• Erinnerung: Du hast erst ${used} von ${quota} Urlaubstagen für dieses Jahr verplant. Bitte denke daran, deinen restlichen Urlaub zeitnah einzureichen.\nZum Urlaubsplaner: ${userAppUrl}`
+            if (!isValidEmail(emp.email)) {
+                autoMissingEmailList.push(
+                    `• ${emp.name}: ${summary.confirmedDays}/${summary.quota} Tage (${summary.remainingDays} offen) – KEINE gültige E-Mail hinterlegt`
+                );
+                continue;
+            }
+
+            const { planerType: empPlanerType, appUrl } = getEmployeePlanerMeta(emp);
+            const { subject, body } = buildVacationNoticeEmail({
+                empName: emp.name,
+                year: currentYear,
+                summary,
+                stage: activeStage,
+                todayFormattedDE: berlinToday.formattedDE,
+                appUrl
+            });
+
+            try {
+                const sent = await sendEmail(
+                    emp.email.trim(),
+                    subject,
+                    body,
+                    activeStage.isFormal
+                        ? '-- Dokumentierter Resturlaubshinweis (Urlaubsplaner Klinik und Poliklinik für Innere Medizin II)'
+                        : '-- Automatische Erinnerung vom Urlaubsplaner'
+                );
+                if (sent.ok) {
+                    const now = new Date();
+                    const nowIso = now.toISOString();
+                    const auditAction = activeStage.isFormal
+                        ? 'VACATION_EXPIRY_NOTICE'
+                        : 'VACATION_PLANNING_REMINDER';
+                    const auditDocId = await createFirestoreDocument('up_audit_log', {
+                        createdAt: nowIso,
+                        timestamp: now.getTime(),
+                        actor: {
+                            uid: 'system_mailer',
+                            name: 'Urlaubsplaner-Mailer (Automatik)',
+                            role: 'System',
+                            planerType: empPlanerType
+                        },
+                        action: auditAction,
+                        actionLabel: `${activeStage.label} (${currentYear})`,
+                        target: {
+                            empId: emp.id,
+                            empName: emp.name,
+                            dates: [],
+                            period: `Urlaubsjahr ${currentYear}`
+                        },
+                        details: {
+                            year: currentYear,
+                            stageId: activeStage.id,
+                            stageLabel: activeStage.label,
+                            trigger: 'automatic_schedule',
+                            recipientEmail: emp.email.trim(),
+                            quota: summary.quota,
+                            confirmedDays: summary.confirmedDays,
+                            pendingDays: summary.pendingDays,
+                            wishDays: summary.wishDays,
+                            remainingDays: summary.remainingDays,
+                            deadline: `31.12.${currentYear}`,
+                            smtpMessageId: sent.messageId || ''
+                        }
+                    });
+                    if (!auditDocId) {
+                        console.warn(`  → Warning: Failed writing audit log for ${emp.name} (${stageKey})`);
+                    }
+
+                    vacationNoticeLog[stageKey][emp.id] = nowIso;
+                    noticeLogDirty = true;
+                    autoSentList.push(
+                        `• ${emp.name}: ${summary.confirmedDays}/${summary.quota} Tage gen.${summary.pendingDays > 0 ? ` (+${summary.pendingDays} offen beantragt)` : ''}, ${summary.remainingDays} Resttage → ${emp.email.trim()}`
                     );
                 }
+            } catch (e) {
+                emailFailures += 1;
+                console.error(`Error sending automatic vacation notice (${stageKey}) to ${emp.name}:`, e.message);
             }
         }
 
-        if (lowUsageEmployees.length > 0) {
-            const summaryList = lowUsageEmployees.map(e => `• ${e.name}: ${e.used}/${e.quota} Tage verplant`).join('\n');
-            adminDigest.push(`\n[Urlaubs-Erinnerung] Folgende Mitarbeiter haben noch weniger als 50% ihres Urlaubs verplant:\n${summaryList}`);
-            sekrDigest.push(`\n[Urlaubs-Erinnerung] Folgende Mitarbeiter haben noch weniger als 50% ihres Urlaubs verplant:\n${summaryList}`);
+        if (autoSentList.length > 0 || autoMissingEmailList.length > 0) {
+            const header = `[Resturlaubshinweise – ${activeStage.label}]`;
+            const sections = [];
+            if (autoSentList.length > 0) {
+                sections.push(`${header}\nHeute individuell angeschrieben & im Audit Trail dokumentiert (${autoSentList.length}):\n${autoSentList.join('\n')}`);
+            }
+            if (autoMissingEmailList.length > 0) {
+                sections.push(`[Achtung – Resturlaubshinweis nicht zustellbar (${activeStage.label})]\n${autoMissingEmailList.join('\n')}`);
+            }
+            const combined = sections.join('\n\n');
+            adminDigest.push(combined);
+            sekrDigest.push(combined);
         }
-
-        deferredUpdates.push({
-            coll: 'up_config',
-            id: 'main',
-            field: 'lastVacationReminderMonth',
-            value: currentMonthStr,
-            requiredTargets: lowUsageEmployees.length > 0 ? ['ADMIN', 'SEKRETARIAT'] : []
-        });
-        console.log(`  → Monthly reminders queued for ${currentMonthStr} (${lowUsageEmployees.length} employees under 50%).`);
+        console.log(`  → Automatic stage ${stageKey}: ${autoSentList.length} sent, ${autoMissingEmailList.length} missing email.`);
+    } else {
+        console.log(`No automatic vacation notice stage active for ${todayStr} (automatic stages start in May 2027).`);
     }
-    // --- End of Monthly Logic ---
+
+    // Persist sent notice tracking & queue cleanup immediately so already-sent notices are never duplicated
+    if (noticeLogDirty || queueDirty) {
+        const configPatch = {};
+        if (noticeLogDirty) configPatch.vacationNoticeLog = vacationNoticeLog;
+        if (queueDirty) configPatch.queuedVacationNotices = remainingQueue;
+        await updateFirestoreDocument('up_config', 'main', configPatch);
+    }
+    // --- End of Vacation Notice Logic ---
 
     const deliveredTargets = new Set();
-    let emailFailures = 0;
 
     // Send Employee Digests
     for (const [email, digest] of Object.entries(personDigests)) {
@@ -571,7 +1173,7 @@ async function run() {
                 'Urlaubsplaner: Neue Benachrichtigungen',
                 `Hallo ${digest.name},\n\nes gibt neue Benachrichtigungen für dich im Urlaubsplaner:\n\n${digest.items.join('\n')}`
             );
-            if (sent) deliveredTargets.add(`email:${email}`);
+            if (sent.ok) deliveredTargets.add(`email:${email}`);
         } catch (e) {
             emailFailures += 1;
             console.error(`Error sending email to ${email}:`, e.message);
@@ -586,7 +1188,7 @@ async function run() {
                 `Urlaubsplaner: ${adminDigest.length} neue Mitteilungen (Anträge / Fehler)`,
                 `Guten Morgen,\n\nhier ist die Übersicht der neuesten Benachrichtigungen:\n\n${adminDigest.join('\n\n------------------------\n\n')}`
             );
-            if (sent) deliveredTargets.add('ADMIN');
+            if (sent.ok) deliveredTargets.add('ADMIN');
         } catch (e) {
             emailFailures += 1;
             console.error(`Error sending Admin Digest:`, e.message);
@@ -602,7 +1204,7 @@ async function run() {
                 `Guten Morgen,\n\nfolgende Abwesenheiten wurden genehmigt und müssen im PO eingetragen werden:\n\n${sekrDigest.join('\n\n')}`,
                 'Viele Grüße\nProf. Stefan Wagner'
             );
-            if (sent) deliveredTargets.add('SEKRETARIAT');
+            if (sent.ok) deliveredTargets.add('SEKRETARIAT');
         } catch (e) {
             emailFailures += 1;
             console.error(`Error sending Sekretariat Digest:`, e.message);
@@ -653,7 +1255,10 @@ async function run() {
     }
 }
 
-run().catch(err => {
-    console.error('Fatal error in email notifications:', err);
-    process.exit(1);
-});
+const isMainModule = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isMainModule) {
+    run().catch(err => {
+        console.error('Fatal error in email notifications:', err);
+        process.exit(1);
+    });
+}

@@ -8,7 +8,7 @@ import SelfAbsenceConfirmModal from './SelfAbsenceConfirmModal';
 import BulkImport from './BulkImport';
 import Tooltip from '../UI/Tooltip';
 import { MONTH_AREA_MAPPING, MONTH_AREA_ORDER, getAreaColor } from '../../config/rotationConfig';
-import { getRepresentativeIdForDate } from '../../utils/calendarUtils';
+import { getRepresentativeIdForDate, getEmployeeYearVacationQuota } from '../../utils/calendarUtils';
 
 const CalendarView = ({ 
   planerType,
@@ -222,7 +222,14 @@ const CalendarView = ({
         });
       });
 
-      stats[emp.id] = { total: vacationDates.size, quota: (emp.vacationQuotas && emp.vacationQuotas[activeYear]) ?? (parseInt(activeYear) > 2026 ? 30 : (emp.vacationQuota ?? 30)) };
+      const quotaInfo = getEmployeeYearVacationQuota(emp, activeYear);
+      stats[emp.id] = {
+        total: vacationDates.size,
+        quota: quotaInfo.quota,
+        isProRata: quotaInfo.isProRata,
+        fullMonths: quotaInfo.fullMonths,
+        isLocked: quotaInfo.isLocked
+      };
     });
     return stats;
   }, [absences, requests, employees, activeYear, days]);
@@ -817,6 +824,7 @@ const CalendarView = ({
 
   const handleEditQuota = (emp) => {
     if (emp._isCrossProfile) return;
+    if (Number(activeYear) >= 2027) return;
     if (!isCalendarAdmin && currentUser?.id !== emp.id) {
       alert('Stopp! Nur der Admin, das Sekretariat oder der Mitarbeiter selbst können das Urlaubskontingent ändern.');
       return;
@@ -1530,8 +1538,12 @@ const CalendarView = ({
                           stats = { ...stats, total: vacationDates.size };
                         }
 
+                        const isQuotaLocked = Number(activeYear) >= 2027 || stats.isLocked;
                         const over = stats.total > stats.quota;
-                        const canEdit = (isAdmin || (currentUser && currentUser.id === emp.id)) && !emp._isCrossProfile;
+                        const canEdit = !isQuotaLocked && (isAdmin || (currentUser && currentUser.id === emp.id)) && !emp._isCrossProfile;
+                        const quotaTooltip = isQuotaLocked
+                          ? `Jahresurlaub ${activeYear}: ${stats.quota} Tage${stats.isProRata ? ` (anteilig ${stats.fullMonths}/12 Mon.)` : ''} – automatisch berechnet, ab 2027 nicht manuell änderbar`
+                          : (canEdit ? 'Klicken zum Ändern (Resturlaub)' : `Jahresurlaub ${activeYear}: ${stats.quota} Tage`);
                         
                         return (
                           <div className="vac-badge" style={{ fontSize: '0.7rem', marginTop: '-2px' }}>
@@ -1539,8 +1551,8 @@ const CalendarView = ({
                             <span style={{ color: '#94a3b8', margin: '0 1px' }}>/</span>
                             <span 
                               className={`vac-quota ${canEdit ? 'editable' : ''}`} 
-                              onClick={() => handleEditQuota(emp)}
-                              title={canEdit ? 'Klicken zum Ändern (Resturlaub)' : ''}
+                              onClick={canEdit ? () => handleEditQuota(emp) : undefined}
+                              title={quotaTooltip}
                               style={{ 
                                 cursor: canEdit ? 'pointer' : 'default',
                                 borderBottom: canEdit ? '1px dashed #94a3b8' : 'none'

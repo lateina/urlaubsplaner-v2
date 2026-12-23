@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Check, X, Trash2, FileText, Clock, User, Calendar as CalendarIcon, MessageSquare, ShieldCheck, ShieldAlert, Search, Mail, AlertTriangle, ArrowLeftRight } from 'lucide-react';
 import { generateAndDownloadPDF } from '../../utils/pdfGenerator';
-import { getLastNameSortKey, getRepresentativeIdForDate, isFoaOrOaInPneumo, getSimultaneousRepresentationWarnings, isLoaAutoAdminSupervisor, getCriticalAreaWishOverlaps } from '../../utils/calendarUtils';
+import { getLastNameSortKey, getRepresentativeIdForDate, isFoaOrOaInPneumo, getSimultaneousRepresentationWarnings, isLoaAutoAdminSupervisor, getCriticalAreaWishOverlaps, getEmployeeYearVacationQuota } from '../../utils/calendarUtils';
 import EditRepresentativesModal from './EditRepresentativesModal';
 import Modal from '../UI/Modal';
 
@@ -740,17 +740,19 @@ const RequestsView = ({
                                 }
                             }
                             
-                            // New: Prompt for remaining vacation days
-                            const reqYear = req.dates && req.dates.length > 0 ? req.dates[0].split('-')[0] : new Date().getFullYear();
-                            const emp = employees.find(e => e.id === req.empId);
-                            const specificQuota = (emp?.vacationQuotas && emp.vacationQuotas[reqYear]) ?? (parseInt(reqYear) > 2026 ? 30 : (emp?.vacationQuota ?? 30));
-                            const stats = vacationStats[req.empId] || { total: 0 }; // total is fallback to current year
-                            const currentBalance = specificQuota - stats.total;
-                            const empName = getEmpName(req.empId);
-                            const val = prompt(`Verbleibender Resturlaub für ${empName} nach diesem Antrag?`, currentBalance);
-                            if (val !== null) {
-                                newRemaining = parseInt(val);
-                                if (isNaN(newRemaining)) newRemaining = null;
+                            // Manual remaining-vacation prompt only allowed up to 2026; from 2027 onwards strictly automatic (pro-rata by entry/exit)
+                            const reqYear = req.dates && req.dates.length > 0 ? Number(req.dates[0].split('-')[0]) : new Date().getFullYear();
+                            if (reqYear < 2027) {
+                                const emp = employees.find(e => e.id === req.empId);
+                                const specificQuota = getEmployeeYearVacationQuota(emp, reqYear).quota;
+                                const stats = vacationStats[req.empId] || { total: 0 }; // total is fallback to current year
+                                const currentBalance = specificQuota - stats.total;
+                                const empName = getEmpName(req.empId);
+                                const val = prompt(`Verbleibender Resturlaub für ${empName} nach diesem Antrag?`, currentBalance);
+                                if (val !== null) {
+                                    newRemaining = parseInt(val, 10);
+                                    if (isNaN(newRemaining)) newRemaining = null;
+                                }
                             }
                         }
                         onMarkPODone(req.id, e.target.checked, shortcut, newRemaining);

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { History, Download, RefreshCw, Search, Filter, ShieldCheck, User, Calendar as CalendarIcon, ArrowRight, RotateCcw, AlertTriangle } from 'lucide-react';
+import { History, Download, RefreshCw, Search, Filter, ShieldCheck, User, Calendar as CalendarIcon, ArrowRight, RotateCcw, AlertTriangle, Mail } from 'lucide-react';
 import { auditService, AUDIT_ACTIONS } from '../../services/auditService';
 
 const ACTION_COLORS = {
@@ -11,7 +11,9 @@ const ACTION_COLORS = {
   [AUDIT_ACTIONS.UNDO_REVERT]: { bg: '#f3e8ff', text: '#6b21a8', border: '#e9d5ff', label: 'Rückgängig (Undo)' },
   [AUDIT_ACTIONS.CALENDAR_ABSENCE_SAVE]: { bg: '#e0e7ff', text: '#3730a3', border: '#c7d2fe', label: 'Kalender: Gespeichert' },
   [AUDIT_ACTIONS.CALENDAR_ABSENCE_DELETE]: { bg: '#ffedd5', text: '#9a3412', border: '#fed7aa', label: 'Kalender: Gelöscht' },
-  [AUDIT_ACTIONS.WISH_SAVE]: { bg: '#e0f2fe', text: '#0369a1', border: '#7dd3fc', label: 'Urlaubswunsch' }
+  [AUDIT_ACTIONS.WISH_SAVE]: { bg: '#e0f2fe', text: '#0369a1', border: '#7dd3fc', label: 'Urlaubswunsch' },
+  [AUDIT_ACTIONS.VACATION_PLANNING_REMINDER]: { bg: '#fef9c3', text: '#854d0e', border: '#fde047', label: 'Planungs-Erinnerung' },
+  [AUDIT_ACTIONS.VACATION_EXPIRY_NOTICE]: { bg: '#ffe4e6', text: '#9f1239', border: '#fda4af', label: 'Verfallshinweis' }
 };
 
 const AuditTrailView = ({ employees = [], planerType = 'all' }) => {
@@ -24,7 +26,7 @@ const AuditTrailView = ({ employees = [], planerType = 'all' }) => {
   const loadLogs = async () => {
     setLoading(true);
     try {
-      const data = await auditService.fetchLogs({ max: 300 });
+      const data = await auditService.fetchLogs({ max: 500 });
       setLogs(data);
     } catch (err) {
       console.error('Failed to load audit logs:', err);
@@ -210,6 +212,8 @@ const AuditTrailView = ({ employees = [], planerType = 'all' }) => {
             }}
           >
             <option value="ALL">Alle Aktionen</option>
+            <option value={AUDIT_ACTIONS.VACATION_EXPIRY_NOTICE}>Verfallshinweis (Resturlaub)</option>
+            <option value={AUDIT_ACTIONS.VACATION_PLANNING_REMINDER}>Planungs-Erinnerung (Resturlaub)</option>
             <option value={AUDIT_ACTIONS.REQUEST_APPROVE}>Genehmigt</option>
             <option value={AUDIT_ACTIONS.REQUEST_REJECT}>Abgelehnt</option>
             <option value={AUDIT_ACTIONS.REQUEST_SUBMIT}>Eingereicht</option>
@@ -236,6 +240,7 @@ const AuditTrailView = ({ employees = [], planerType = 'all' }) => {
             <option value="7">Letzte 7 Tage</option>
             <option value="30">Letzte 30 Tage</option>
             <option value="90">Letzte 90 Tage</option>
+            <option value="365">Letztes Jahr (365 Tage)</option>
             <option value="ALL">Gesamter Zeitraum</option>
           </select>
         </div>
@@ -300,6 +305,8 @@ const AuditTrailView = ({ employees = [], planerType = 'all' }) => {
                         }}
                       >
                         {log.action === AUDIT_ACTIONS.UNDO_REVERT && <RotateCcw size={11} />}
+                        {log.action === AUDIT_ACTIONS.VACATION_EXPIRY_NOTICE && <AlertTriangle size={11} />}
+                        {log.action === AUDIT_ACTIONS.VACATION_PLANNING_REMINDER && <Mail size={11} />}
                         {conf.label}
                       </span>
                     </td>
@@ -365,6 +372,36 @@ const AuditTrailView = ({ employees = [], planerType = 'all' }) => {
                       {log.details?.revertedAction && (
                         <div style={{ fontSize: '0.78rem', color: '#6b21a8', marginTop: '2px' }}>
                           <strong>Wiederhergestellt:</strong> {log.details.revertedAction}
+                        </div>
+                      )}
+
+                      {(log.action === AUDIT_ACTIONS.VACATION_EXPIRY_NOTICE || log.action === AUDIT_ACTIONS.VACATION_PLANNING_REMINDER) && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', marginTop: '4px', fontSize: '0.78rem', color: '#334155' }}>
+                          {log.details?.remainingDays !== undefined && (
+                            <div>
+                              <strong>Stand bei Versand:</strong>{' '}
+                              {log.details.confirmedDays ?? 0} / {log.details.quota ?? 30} Tage genehmigt
+                              {log.details.pendingDays > 0 ? ` (+${log.details.pendingDays} beantragt)` : ''}
+                              {' · '}
+                              <strong style={{ color: '#9f1239' }}>{log.details.remainingDays} Resttage offen</strong>
+                              {log.details.wishDays > 0 ? ` (${log.details.wishDays} nur Wunsch)` : ''}
+                            </div>
+                          )}
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', color: '#64748b' }}>
+                            {log.details?.recipientEmail && <span><strong>Empfänger:</strong> {log.details.recipientEmail}</span>}
+                            {log.details?.channel && <span><strong>Kanal:</strong> {log.details.channel}</span>}
+                            {log.details?.deadline && <span><strong>Frist:</strong> {log.details.deadline}</span>}
+                          </div>
+                          {log.details?.smtpMessageId && (
+                            <div style={{ fontSize: '0.72rem', color: '#64748b', fontFamily: 'monospace' }}>
+                              SMTP-ID: {log.details.smtpMessageId}
+                            </div>
+                          )}
+                          {log.details?.customNote && (
+                            <div style={{ fontSize: '0.76rem', color: '#475569' }}>
+                              <strong>Hinweis:</strong> {log.details.customNote}
+                            </div>
+                          )}
                         </div>
                       )}
                     </td>

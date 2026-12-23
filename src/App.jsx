@@ -22,7 +22,7 @@ import { APP_CONFIG } from './config/appConfig';
 import { PLANER_PROFILES, DEFAULT_PROFILE } from './config/planerConfig';
 import { Toaster, toast } from 'react-hot-toast';
 import { ROTATION_BIN_ID, MONTH_AREA_MAPPING, MONTH_AREA_ORDER } from './config/rotationConfig';
-import { getSpecialDayInfo, isLoaAutoAdminSupervisor } from './utils/calendarUtils';
+import { getSpecialDayInfo, isLoaAutoAdminSupervisor, getEmployeeYearVacationQuota } from './utils/calendarUtils';
 import './styles/layout.css';
 
 // Admin Undo functionality
@@ -120,7 +120,9 @@ const App = () => {
     groupColors: DEFAULT_GROUP_COLORS,
     rotationData: [],
     planerEmployees: [],
-    vacationStats: {}
+    vacationStats: {},
+    queuedVacationNotices: [],
+    vacationNoticeLog: {}
   });
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -727,7 +729,9 @@ const App = () => {
         ass_skillOrder: sourceData.ass_skillOrder || [],
         oa_skillOrder: sourceData.oa_skillOrder || [],
         settings: sourceData.settings || {},
-        vacationStats: updateVacationStats(absences, migratedEmployees, sourceData.vacationStats || {}, requests)
+        vacationStats: updateVacationStats(absences, migratedEmployees, sourceData.vacationStats || {}, requests),
+        queuedVacationNotices: Array.isArray(sourceData.queuedVacationNotices) ? sourceData.queuedVacationNotices : [],
+        vacationNoticeLog: sourceData.vacationNoticeLog || {}
       });
     } catch (err) {
       console.error(err);
@@ -816,7 +820,7 @@ const App = () => {
 
     targetEmployees.forEach(emp => {
       const used = calculateVacationUsed(emp.id, newAbsences, year, targetRequests);
-      const currentQuota = (emp.vacationQuotas && emp.vacationQuotas[year]) ?? (parseInt(year) > 2026 ? 30 : (emp.vacationQuota ?? 30));
+      const currentQuota = getEmployeeYearVacationQuota(emp, year).quota;
       newStats[emp.id] = { total: used, quota: currentQuota };
     });
     return newStats;
@@ -2044,16 +2048,16 @@ const App = () => {
         const newRequests = prev.requests.map(r => r.id === reqId ? request : r);
         let nextData = { ...prev, requests: newRequests };
 
-        // Handle Quota Update if provided
-        if (checked && newRemainingDays !== null) {
+        // Handle Quota Update if provided (locked from 2027 onwards — strictly automatic)
+        const reqYear = request.dates && request.dates.length > 0 ? Number(request.dates[0].split('-')[0]) : new Date().getFullYear();
+        if (checked && newRemainingDays !== null && reqYear < 2027) {
           const stats = prev.vacationStats[request.empId] || { total: 0, quota: 30 };
           const newQuota = newRemainingDays + stats.total;
           
           const newFullList = prev.fullEmployeeList.map(e => {
             if (e.id === request.empId) {
-              const year = request.dates && request.dates.length > 0 ? request.dates[0].split('-')[0] : new Date().getFullYear();
               const q = e.vacationQuotas || {};
-              return { ...e, vacationQuotas: { ...q, [year]: newQuota } };
+              return { ...e, vacationQuotas: { ...q, [reqYear]: newQuota } };
             }
             return e;
           });
@@ -2221,7 +2225,95 @@ const App = () => {
     canDeleteRequests: isFullAdmin,
     canApproveRequests: isFullAdmin,
     canSwitchUrlaubFza: isFullAdmin,
+    canManageVacationNotices: isFullAdmin,
     canSeeAudit: isFullAdmin || isSekretariat || isSpokesperson
+  };
+
+  const handleQueueVacationNotice = async (empId, year, customNote = '') => {
+    if (!perms.canManageVacationNotices || !empId) return;
+    try {
+      const latestConfig = await firestoreService.loadConfig();
+      const currentQueue = Array.isArray(latestConfig?.queuedVacationNotices)
+        ? latestConfig.queuedVacationNotices
+        : (appData.queuedVacationNotices || []);
+      const filtered = currentQueue.filter(
+        (item) => !(item?.empId === empId && Number(item?.year) === Number(year))
+      );
+      const nextQueue = [
+        ...filtered,
+        {
+          id: `vnotice_${Date.now()}_${empId}`,
+          empId,
+          year: Number(year),
+          requestedAt: new Date().toISOString(),
+          requestedBy: resolvedUser?.name || 'Administrator',
+          customNote: customNote || ''
+        }
+      ];
+      await firestoreService.saveConfig({ queuedVacationNotices: nextQueue });
+      setAppData((prev) => ({ ...prev, queuedVacationNotices: nextQueue }));
+    } catch (err) {
+      console.error('Failed to queue vacation notice:', err);
+      alert(`Vormerken fehlgeschlagen: ${err.message}`);
+    }
+  };
+
+  const handleCancelQueuedVacationNotice = async (empId, year) => {
+    if (!perms.canManageVacationNotices || !empId) return;
+    try {
+      const latestConfig = await firestoreService.loadConfig();
+      const currentQueue = Array.isArray(latestConfig?.queuedVacationNotices)
+        ? latestConfig.queuedVacationNotices
+        : (appData.queuedVacationNotices || []);
+      const nextQueue = currentQueue.filter(
+        (item) => !(item?.empId === empId && Number(item?.year) === Number(year))
+      );
+      await firestoreService.saveConfig({ queuedVacationNotices: nextQueue });
+      setAppData((prev) => ({ ...prev, queuedVacationNotices: nextQueue }));
+    } catch (err) {
+      console.error('Failed to cancel queued vacation notice:', err);
+      alert(`Entfernen fehlgeschlagen: ${err.message}`);
+    }
+  };
+
+  const handleRecordManualVacationNotice = async (emp, summary, channel = 'GroupWise / E-Mail', customNote = '') => {
+    if (!perms.canManageVacationNotices || !emp || !summary) return;
+    try {
+      await auditService.logEvent({
+        actor: {
+          uid: resolvedUser?.id || 'admin',
+          name: resolvedUser?.name || 'Administrator',
+          role: 'Admin',
+          planerType
+        },
+        action: AUDIT_ACTIONS.VACATION_EXPIRY_NOTICE,
+        actionLabel: `Individueller Verfallshinweis ${summary.year} (${channel})`,
+        target: {
+          empId: emp.id,
+          empName: emp.name,
+          dates: [],
+          period: `Urlaubsjahr ${summary.year}`
+        },
+        details: {
+          year: Number(summary.year),
+          stageId: 'manual_external',
+          stageLabel: `Manuell dokumentiert (${channel})`,
+          trigger: 'manual_admin_record',
+          channel,
+          recipientEmail: emp.email || '',
+          quota: summary.quota,
+          confirmedDays: summary.confirmedDays,
+          pendingDays: summary.pendingDays,
+          wishDays: summary.wishDays,
+          remainingDays: summary.remainingDays,
+          deadline: `31.12.${summary.year}`,
+          customNote: customNote || ''
+        }
+      });
+    } catch (err) {
+      console.error('Failed to record manual vacation notice:', err);
+      alert(`Dokumentieren fehlgeschlagen: ${err.message}`);
+    }
   };
 
 
@@ -2372,7 +2464,15 @@ const App = () => {
             <AbsenceSummary
               employees={appData.employees}
               absences={appData.absences}
+              requests={appData.requests}
               status={appData.status}
+              rotationData={appData.rotationData}
+              planerType={planerType}
+              perms={perms}
+              queuedVacationNotices={appData.queuedVacationNotices || []}
+              onQueueVacationNotice={handleQueueVacationNotice}
+              onCancelQueuedVacationNotice={handleCancelQueuedVacationNotice}
+              onRecordManualVacationNotice={handleRecordManualVacationNotice}
             />
           </div>
         );

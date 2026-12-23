@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Trash2, UserPlus, Save, AlertTriangle, Search, ChevronRight, Download } from 'lucide-react';
+import { getEmployeeYearVacationQuota } from '../../utils/calendarUtils';
 
 const EmployeeAdmin = ({ employees, planerEmployees = [], skills, onSave, perms = {}, vacationStats = {}, planerType = 'oa' }) => {
   const [editingEmployees, setEditingEmployees] = useState(employees);
@@ -503,6 +504,19 @@ const EmployeeAdmin = ({ employees, planerEmployees = [], skills, onSave, perms 
                             style={{ padding: '10px 12px', border: '1px solid var(--border)', borderRadius: '8px', fontSize: '0.95rem' }}
                           />
                         </div>
+                        {(() => {
+                          const previewYear = Math.max(2027, new Date().getFullYear());
+                          const qInfo = getEmployeeYearVacationQuota(selectedEmp, previewYear);
+                          return (
+                            <div style={{ fontSize: '0.78rem', color: '#334155', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '8px 10px', lineHeight: 1.4 }}>
+                              <strong>Urlaubsanspruch {previewYear} (automatisch, gesperrt):</strong>{' '}
+                              {qInfo.quota} Arbeitstage
+                              {qInfo.isProRata
+                                ? ` (anteilig ${qInfo.fullMonths}/12 volle Monate)`
+                                : ' (Volljahr)'}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
                     <div style={{ background: '#f8fafc', padding: '20px', borderRadius: '12px', border: '1px solid var(--border)' }}>
