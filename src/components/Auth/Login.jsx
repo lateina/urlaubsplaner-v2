@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { ShieldCheck, User, Search, Lock } from 'lucide-react';
+import { ShieldCheck, User, Search, Lock, Clock } from 'lucide-react';
 import { firestoreService } from '../../services/firestoreService';
 
-const Login = ({ onLogin, binId, planerType }) => {
+const Login = ({ onLogin, binId, planerType, autoLogoutReason = '' }) => {
   const [employees, setEmployees] = useState([]);
   const [search, setSearch] = useState('');
   const [selectedUser, setSelectedUser] = useState(null);
   const [pin, setPin] = useState('');
+  const [stayLoggedIn, setStayLoggedIn] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -51,7 +52,8 @@ const Login = ({ onLogin, binId, planerType }) => {
     
     onLogin({
       user: selectedUser,
-      masterKey: 'STORED_IN_FIRESTORE' // Signal that key is handled via config
+      masterKey: 'STORED_IN_FIRESTORE', // Signal that key is handled via config
+      stayLoggedIn
     });
   };
 
@@ -100,6 +102,27 @@ const Login = ({ onLogin, binId, planerType }) => {
           <h2>{planerType === 'oa' ? 'Abwesenheitsplaner für Oberärzte' : 'Abwesenheitsplaner für Assistenzärzte'}</h2>
           <p>Bitte melden Sie sich an</p>
         </div>
+
+        {autoLogoutReason === 'inactivity' && (
+          <div style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: '8px',
+            padding: '10px 12px',
+            marginBottom: '16px',
+            borderRadius: '12px',
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            color: '#1e40af',
+            fontSize: '0.82rem',
+            lineHeight: 1.4
+          }}>
+            <Clock size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
+            <span>
+              <strong>Automatische Abmeldung:</strong> Sie wurden nach 15 Minuten Inaktivität zum Schutz auf geteilten Stations-PCs abgemeldet.
+            </span>
+          </div>
+        )}
 
         {isLoading ? (
           <div className="login-loading">
@@ -176,6 +199,35 @@ const Login = ({ onLogin, binId, planerType }) => {
                 <button type="button" onClick={loadEmployees} className="retry-btn">Wiederholen</button>
               </div>
             )}
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '10px',
+                padding: '10px 12px',
+                borderRadius: '12px',
+                background: stayLoggedIn ? '#fefce8' : '#f8fafc',
+                border: stayLoggedIn ? '1px solid #fde047' : '1px solid #e2e8f0',
+                cursor: 'pointer',
+                fontSize: '0.82rem',
+                color: '#334155',
+                lineHeight: 1.35
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={stayLoggedIn}
+                onChange={(e) => setStayLoggedIn(e.target.checked)}
+                style={{ marginTop: '2px', width: '16px', height: '16px', cursor: 'pointer', flexShrink: 0 }}
+              />
+              <span>
+                <strong style={{ display: 'block', color: '#0f172a' }}>Angemeldet bleiben (nur eigenes Privatgerät)</strong>
+                <span style={{ fontSize: '0.74rem', color: '#64748b' }}>
+                  Auf Stations-PCs deaktiviert lassen: automatische Abmeldung nach 15 Min. Inaktivität und beim Schließen des Browsers.
+                </span>
+              </span>
+            </label>
 
             <button 
               type="submit" 

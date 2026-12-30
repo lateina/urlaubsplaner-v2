@@ -35,7 +35,8 @@ const CalendarView = ({
   vacationStats = {},
   onUpdateAdminData,
   perms = {},
-  isCalendarAdmin = false
+  isCalendarAdmin = false,
+  onLogout
 }) => {
   const effectiveAreaOrder = areaOrder || MONTH_AREA_ORDER;
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
@@ -981,6 +982,7 @@ const CalendarView = ({
         vacationStats={vacationStats}
         planerType={planerType}
         rotationData={rotationData}
+        onLogout={onLogout}
       />
 
       {canSelfEditInCalendar && (

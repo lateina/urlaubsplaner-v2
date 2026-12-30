@@ -28,6 +28,22 @@ import './styles/layout.css';
 // Admin Undo functionality
 const UNDO_STACK_LIMIT = 20;
 
+// Shared ward-PC protection: auto-logoff after 15 minutes of inactivity (with 60s countdown warning)
+const AUTO_LOGOFF_MS = 15 * 60 * 1000;
+const AUTO_LOGOFF_WARN_MS = 60 * 1000;
+const PROFILE_KEYS = ['oa', 'ass'];
+
+const clearAllStoredAuthSessions = () => {
+  PROFILE_KEYS.forEach((pKey) => {
+    localStorage.removeItem(`${pKey}_logged_user`);
+    localStorage.removeItem(`${pKey}_auth_profile`);
+    localStorage.removeItem(`${pKey}_stay_logged_in`);
+    sessionStorage.removeItem(`${pKey}_logged_user`);
+    sessionStorage.removeItem(`${pKey}_auth_profile`);
+    sessionStorage.removeItem(`${pKey}_last_activity`);
+  });
+};
+
 const DEFAULT_GROUP_COLORS = {
   // Stationen (IDs aus rotationConfig.js)
   'station18a': '#3b82f6',
@@ -79,6 +95,15 @@ const App = () => {
     window.addEventListener('open-bug-report', handleOpenBugReport);
     return () => window.removeEventListener('open-bug-report', handleOpenBugReport);
   }, []);
+  const [autoLogoutReason] = useState(() => {
+    const r = sessionStorage.getItem('up_auto_logout_reason') || '';
+    if (r) sessionStorage.removeItem('up_auto_logout_reason');
+    return r;
+  });
+  const [autoLogoutCountdown, setAutoLogoutCountdown] = useState(null);
+  const lastActivityRef = React.useRef(Date.now());
+  const warningOpenRef = React.useRef(false);
+
   const [auth, setAuth] = useState(() => {
     // Detect planerType early for storage key name spacing
     const params = new URLSearchParams(window.location.search);
@@ -92,14 +117,60 @@ const App = () => {
     }
 
     const savedKey = localStorage.getItem(`${effectiveType}_jsonbin_key`) || localStorage.getItem('jsonbin_key') || '';
-    const savedUser = localStorage.getItem(`${effectiveType}_logged_user`);
-    const savedProfile = localStorage.getItem(`${effectiveType}_auth_profile`);
+
+    // 1. Check active browser-tab sessionStorage (default shared-PC mode)
+    const sessionUserRaw = sessionStorage.getItem(`${effectiveType}_logged_user`);
+    const sessionProfile = sessionStorage.getItem(`${effectiveType}_auth_profile`);
+    const sessionLastAct = Number(sessionStorage.getItem(`${effectiveType}_last_activity`) || '0');
+    if (sessionUserRaw) {
+      if (sessionLastAct && Date.now() - sessionLastAct >= AUTO_LOGOFF_MS) {
+        clearAllStoredAuthSessions();
+      } else {
+        try {
+          sessionStorage.setItem(`${effectiveType}_last_activity`, String(Date.now()));
+          return {
+            user: JSON.parse(sessionUserRaw),
+            masterKey: savedKey,
+            isAuthenticated: true,
+            authProfile: sessionProfile,
+            stayLoggedIn: false
+          };
+        } catch {
+          clearAllStoredAuthSessions();
+        }
+      }
+    }
+
+    // 2. Check persistent localStorage ONLY if user explicitly opted into "Privatgerät"
+    const isPersistentOptIn = localStorage.getItem(`${effectiveType}_stay_logged_in`) === 'true';
+    const localUserRaw = localStorage.getItem(`${effectiveType}_logged_user`);
+    const localProfile = localStorage.getItem(`${effectiveType}_auth_profile`);
+
+    if (localUserRaw && isPersistentOptIn) {
+      try {
+        return {
+          user: JSON.parse(localUserRaw),
+          masterKey: savedKey,
+          isAuthenticated: true,
+          authProfile: localProfile,
+          stayLoggedIn: true
+        };
+      } catch {
+        clearAllStoredAuthSessions();
+      }
+    }
+
+    // Purge any legacy shared-PC localStorage sessions that predate explicit opt-in
+    if (localUserRaw && !isPersistentOptIn) {
+      clearAllStoredAuthSessions();
+    }
 
     return {
-      user: savedUser ? JSON.parse(savedUser) : null,
+      user: null,
       masterKey: savedKey,
-      isAuthenticated: !!savedUser, // Key is now optional/automatic
-      authProfile: savedProfile
+      isAuthenticated: false,
+      authProfile: null,
+      stayLoggedIn: false
     };
   });
 
@@ -744,28 +815,113 @@ const App = () => {
 
 
   const handleLogin = (loginData) => {
-    localStorage.setItem(`${planerType}_logged_user`, JSON.stringify(loginData.user));
-    localStorage.setItem(`${planerType}_auth_profile`, planerType);
+    const stayLoggedIn = Boolean(loginData.stayLoggedIn);
+    clearAllStoredAuthSessions();
+
+    if (stayLoggedIn) {
+      localStorage.setItem(`${planerType}_logged_user`, JSON.stringify(loginData.user));
+      localStorage.setItem(`${planerType}_auth_profile`, planerType);
+      localStorage.setItem(`${planerType}_stay_logged_in`, 'true');
+    } else {
+      sessionStorage.setItem(`${planerType}_logged_user`, JSON.stringify(loginData.user));
+      sessionStorage.setItem(`${planerType}_auth_profile`, planerType);
+      sessionStorage.setItem(`${planerType}_last_activity`, String(Date.now()));
+    }
+
     if (loginData.masterKey && loginData.masterKey !== 'STORED_IN_FIRESTORE') {
       localStorage.setItem(`${planerType}_jsonbin_key`, loginData.masterKey);
     }
+
+    lastActivityRef.current = Date.now();
+    warningOpenRef.current = false;
+    setAutoLogoutCountdown(null);
 
     setAuth({
       user: loginData.user,
       masterKey: loginData.masterKey === 'STORED_IN_FIRESTORE' ? auth.masterKey : loginData.masterKey,
       isAuthenticated: true,
-      authProfile: planerType
+      authProfile: planerType,
+      stayLoggedIn
     });
     // Load data will happen automatically via useEffect
   };
 
 
-  const handleLogout = () => {
-    localStorage.removeItem(`${planerType}_logged_user`);
-    localStorage.removeItem(`${planerType}_auth_profile`);
-    setAuth(prev => ({ ...prev, user: null, isAuthenticated: false, authProfile: null }));
+  const handleLogout = useCallback((reason = '') => {
+    clearAllStoredAuthSessions();
+    if (typeof reason === 'string' && reason) {
+      sessionStorage.setItem('up_auto_logout_reason', reason);
+    }
+    setAuth(prev => ({ ...prev, user: null, isAuthenticated: false, authProfile: null, stayLoggedIn: false }));
     // We keep jsonbin_key for convenience, but it's now namespaced too
     window.location.reload();
+  }, []);
+
+  // Inactivity Auto-Logoff for shared clinic/ward PCs (when "Angemeldet bleiben" is NOT checked)
+  useEffect(() => {
+    if (!auth.isAuthenticated || auth.stayLoggedIn) {
+      warningOpenRef.current = false;
+      return;
+    }
+
+    let lastStoredSync = Date.now();
+    lastActivityRef.current = Date.now();
+    sessionStorage.setItem(`${planerType}_last_activity`, String(lastActivityRef.current));
+
+    const recordActivity = () => {
+      // Once the 60s countdown warning is open, require explicit confirmation button click
+      if (warningOpenRef.current) return;
+      const nowMs = Date.now();
+      lastActivityRef.current = nowMs;
+      if (nowMs - lastStoredSync > 10000) {
+        lastStoredSync = nowMs;
+        sessionStorage.setItem(`${planerType}_last_activity`, String(nowMs));
+      }
+    };
+
+    const checkTimeout = () => {
+      const elapsed = Date.now() - lastActivityRef.current;
+      const remaining = AUTO_LOGOFF_MS - elapsed;
+      if (remaining <= 0) {
+        handleLogout('inactivity');
+        return;
+      }
+      if (remaining <= AUTO_LOGOFF_WARN_MS) {
+        warningOpenRef.current = true;
+        setAutoLogoutCountdown(Math.ceil(remaining / 1000));
+      } else if (warningOpenRef.current) {
+        warningOpenRef.current = false;
+        setAutoLogoutCountdown(null);
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        checkTimeout();
+      }
+    };
+
+    const activityEvents = ['pointerdown', 'keydown', 'touchstart', 'wheel'];
+    activityEvents.forEach((evt) => window.addEventListener(evt, recordActivity, { passive: true }));
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    const intervalId = window.setInterval(checkTimeout, 1000);
+
+    return () => {
+      activityEvents.forEach((evt) => window.removeEventListener(evt, recordActivity));
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.clearInterval(intervalId);
+    };
+  }, [auth.isAuthenticated, auth.stayLoggedIn, planerType, handleLogout]);
+
+  const handleStayActiveFromWarning = () => {
+    const nowMs = Date.now();
+    lastActivityRef.current = nowMs;
+    warningOpenRef.current = false;
+    setAutoLogoutCountdown(null);
+    sessionStorage.setItem(`${planerType}_last_activity`, String(nowMs));
   };
 
 
@@ -2367,8 +2523,15 @@ const App = () => {
     }
     const next = planerType === 'ass' ? 'oa' : 'ass';
     if (auth.user) {
-      localStorage.setItem(`${next}_logged_user`, JSON.stringify(auth.user));
-      localStorage.setItem(`${next}_auth_profile`, next);
+      if (auth.stayLoggedIn) {
+        localStorage.setItem(`${next}_logged_user`, JSON.stringify(auth.user));
+        localStorage.setItem(`${next}_auth_profile`, next);
+        localStorage.setItem(`${next}_stay_logged_in`, 'true');
+      } else {
+        sessionStorage.setItem(`${next}_logged_user`, JSON.stringify(auth.user));
+        sessionStorage.setItem(`${next}_auth_profile`, next);
+        sessionStorage.setItem(`${next}_last_activity`, String(Date.now()));
+      }
     }
     setPlanerType(next);
   };
@@ -2377,7 +2540,15 @@ const App = () => {
   const profile = PLANER_PROFILES[planerType];
 
   if (!auth.isAuthenticated) {
-    return <Login onLogin={handleLogin} initialMasterKey={auth.masterKey} binId={binId} planerType={planerType} />;
+    return (
+      <Login
+        onLogin={handleLogin}
+        initialMasterKey={auth.masterKey}
+        binId={binId}
+        planerType={planerType}
+        autoLogoutReason={autoLogoutReason}
+      />
+    );
   }
 
   const renderContent = () => {
@@ -2435,6 +2606,7 @@ const App = () => {
             onUpdateAdminData={handleUpdateAdminData}
             perms={perms}
             isCalendarAdmin={isCalendarAdmin}
+            onLogout={() => handleLogout()}
           />
         );
       case 'requests':
@@ -2577,12 +2749,13 @@ const App = () => {
       <main className="main-content">
         <Header 
           user={auth.user} 
-          onLogout={handleLogout} 
+          onLogout={() => handleLogout()} 
           isSaving={isSaving}
           isAdmin={isAdmin}
           canUndo={undoState.canUndo}
           undoLabel={undoState.lastActionName}
           onUndo={handleUndo}
+          stayLoggedIn={Boolean(auth.stayLoggedIn)}
         />
 
         <div className="view-container">
@@ -2623,6 +2796,76 @@ const App = () => {
         onClose={() => setIsBugModalOpen(false)}
         currentUser={resolvedUser}
       />
+
+      {autoLogoutCountdown !== null && !auth.stayLoggedIn && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.65)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 4000,
+            padding: '16px'
+          }}
+        >
+          <div
+            style={{
+              background: 'white',
+              borderRadius: '18px',
+              maxWidth: '420px',
+              width: '100%',
+              padding: '24px',
+              boxShadow: '0 24px 60px rgba(0,0,0,0.28)',
+              border: '1px solid #e2e8f0',
+              textAlign: 'center'
+            }}
+          >
+            <div style={{ fontSize: '2rem', marginBottom: '6px' }}>⏱️</div>
+            <h3 style={{ margin: '0 0 8px', fontSize: '1.1rem', fontWeight: 800, color: '#0f172a' }}>
+              Automatische Abmeldung in {autoLogoutCountdown} s
+            </h3>
+            <p style={{ margin: '0 0 18px', fontSize: '0.88rem', color: '#475569', lineHeight: 1.5 }}>
+              Aktuell angemeldet als <strong>{resolvedUser?.name || auth.user?.name || 'Mitarbeiter'}</strong>.
+              Zum Schutz auf geteilten Stations-PCs wird die Sitzung bei Inaktivität automatisch beendet.
+            </p>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'center' }}>
+              <button
+                onClick={() => handleLogout('inactivity')}
+                style={{
+                  padding: '10px 16px',
+                  borderRadius: '10px',
+                  border: '1px solid #fca5a5',
+                  background: '#fef2f2',
+                  color: '#b91c1c',
+                  fontWeight: 700,
+                  fontSize: '0.88rem',
+                  cursor: 'pointer'
+                }}
+              >
+                Jetzt abmelden
+              </button>
+              <button
+                onClick={handleStayActiveFromWarning}
+                style={{
+                  padding: '10px 18px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  background: '#2563eb',
+                  color: 'white',
+                  fontWeight: 700,
+                  fontSize: '0.88rem',
+                  cursor: 'pointer'
+                }}
+              >
+                Weiterarbeiten
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

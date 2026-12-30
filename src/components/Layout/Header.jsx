@@ -1,7 +1,7 @@
 import React from 'react';
-import { User, LogOut, RotateCcw } from 'lucide-react';
+import { User, LogOut, RotateCcw, Clock } from 'lucide-react';
 
-const Header = ({ user, onLogout, isSaving, isAdmin, canUndo, undoLabel, onUndo }) => {
+const Header = ({ user, onLogout, isSaving, isAdmin, canUndo, undoLabel, onUndo, stayLoggedIn = false }) => {
   return (
     <header className="header glass" style={{ 
       height: 'calc(var(--header-h) + env(safe-area-inset-top))',
@@ -19,12 +19,15 @@ const Header = ({ user, onLogout, isSaving, isAdmin, canUndo, undoLabel, onUndo 
       boxShadow: '0 4px 20px rgba(0,0,0,0.08)',
       boxSizing: 'border-box'
     }}>
-      <div className="header-user" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        <div className="header-user-icon" style={{ padding: '8px', background: 'rgba(255, 255, 255, 0.2)', borderRadius: '50%', color: 'var(--primary)', border: '1px solid var(--glass-border)' }}>
-          <User size={20} />
+      <div className="header-user" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 12px 4px 6px', borderRadius: '999px', background: 'rgba(255, 255, 255, 0.55)', border: '1px solid var(--glass-border)' }}>
+        <div className="header-user-icon" style={{ padding: '7px', background: 'rgba(59, 130, 246, 0.12)', borderRadius: '50%', color: 'var(--primary)', display: 'flex' }}>
+          <User size={18} />
         </div>
         <div className="header-user-info">
-          <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-main)' }}>{user?.name || 'Mitarbeiter'}</div>
+          <div style={{ fontSize: '0.84rem', fontWeight: 800, color: 'var(--text-main)', lineHeight: 1.2 }}>
+            <span style={{ fontWeight: 500, color: 'var(--text-secondary)', marginRight: '4px' }}>Angemeldet als:</span>
+            {user?.name || 'Mitarbeiter'}
+          </div>
           {isSaving ? (
             <div className="header-user-status" style={{ 
               fontSize: '0.7rem', 
@@ -41,7 +44,16 @@ const Header = ({ user, onLogout, isSaving, isAdmin, canUndo, undoLabel, onUndo 
               Speichere...
             </div>
           ) : (
-            <div className="header-user-status" style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Status: Online</div>
+            <div className="header-user-status" style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+              {stayLoggedIn ? (
+                <span>Privatgerät · Online</span>
+              ) : (
+                <>
+                  <Clock size={10} />
+                  <span>Auto-Abmeldung nach 15 Min. aktiv</span>
+                </>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -77,9 +89,22 @@ const Header = ({ user, onLogout, isSaving, isAdmin, canUndo, undoLabel, onUndo 
         <button 
           className="nav-item" 
           onClick={onLogout}
-          style={{ border: 'none', background: 'transparent', display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-main)', fontWeight: 600, cursor: 'pointer' }}
+          title="Von diesem Gerät abmelden"
+          style={{
+            border: '1px solid rgba(239, 68, 68, 0.28)',
+            background: 'rgba(254, 242, 242, 0.8)',
+            borderRadius: '10px',
+            padding: '6px 12px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            color: '#b91c1c',
+            fontWeight: 700,
+            fontSize: '0.82rem',
+            cursor: 'pointer'
+          }}
         >
-          <LogOut size={20} className="logout-icon" />
+          <LogOut size={16} className="logout-icon" />
           <span className="logout-text">Abmelden</span>
         </button>
       </div>

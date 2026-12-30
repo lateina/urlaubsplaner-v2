@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { getSpecialDayInfo, getLastNameSortKey, getRepresentativeIdForDate, getRotationExemptionInfo, isFoaOrOaInPneumo, isLoaAutoAdminSupervisor, CRITICAL_OA_AREAS, employeeHasSkillKeys, getCriticalAreaWishOverlaps, getEmployeeYearVacationQuota } from '../../utils/calendarUtils';
 import Modal from '../UI/Modal';
 
-const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, employees, isAdmin, perms = {}, currentUser, skills = [], absences = {}, requests = [], vacationStats = {}, planerType, rotationData = [] }) => {
+const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, employees, isAdmin, perms = {}, currentUser, skills = [], absences = {}, requests = [], vacationStats = {}, planerType, rotationData = [], onLogout }) => {
   const [entryMode, setEntryMode] = useState('standard'); // 'standard' | 'wish'
   const [formData, setFormData] = useState({
     startDate: '',
@@ -337,6 +337,52 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
     return false;
   }, [effectiveEmpId, employees, isStaticNoVertreter]);
 
+  // Past-date / wrong-year typo guard (e.g. typing "07.01." in December defaults browser date input to current year)
+  const pastDateInfo = useMemo(() => {
+    if (!formData.startDate || !/^\d{4}-\d{2}-\d{2}$/.test(formData.startDate)) return null;
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    if (formData.startDate >= todayStr) return null;
+
+    const [ty, tm, td] = todayStr.split('-').map(Number);
+    const [sy, sm, sd] = formData.startDate.split('-').map(Number);
+    const todayUtc = Date.UTC(ty, tm - 1, td);
+    const startUtc = Date.UTC(sy, sm - 1, sd);
+    const daysInPast = Math.round((todayUtc - startUtc) / 86400000);
+    if (daysInPast <= 0) return null;
+
+    const shiftYearIso = (isoStr, deltaYears) => {
+      if (!isoStr || !/^\d{4}-\d{2}-\d{2}$/.test(isoStr)) return '';
+      const [y, m, d] = isoStr.split('-').map(Number);
+      const targetYear = y + deltaYears;
+      const maxDay = new Date(Date.UTC(targetYear, m, 0)).getUTCDate();
+      return `${targetYear}-${String(m).padStart(2, '0')}-${String(Math.min(d, maxDay)).padStart(2, '0')}`;
+    };
+
+    const deltaYears = Math.max(1, ty - sy + (shiftYearIso(formData.startDate, Math.max(0, ty - sy)) < todayStr ? 1 : 0));
+    const suggestedStart = shiftYearIso(formData.startDate, deltaYears);
+    const suggestedEnd = formData.endDate ? shiftYearIso(formData.endDate, deltaYears) : '';
+    const suggestedYear = Number(suggestedStart.split('-')[0]);
+    const fmtDE = (iso) => {
+      if (!iso) return '';
+      const [y, m, d] = iso.split('-');
+      return `${d}.${m}.${y}`;
+    };
+
+    return {
+      daysInPast,
+      isFarInPast: daysInPast > 14,
+      startDE: fmtDE(formData.startDate),
+      endDE: fmtDE(formData.endDate || formData.startDate),
+      suggestedStart,
+      suggestedEnd,
+      suggestedYear,
+      suggestedRangeDE: suggestedEnd && suggestedEnd !== suggestedStart
+        ? `${fmtDE(suggestedStart)} – ${fmtDE(suggestedEnd)}`
+        : fmtDE(suggestedStart)
+    };
+  }, [formData.startDate, formData.endDate]);
+
   const handleSubmit = (e) => {
     e.preventDefault();
 
@@ -357,6 +403,16 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
     if (formData.endDate < formData.startDate) {
       alert('Das Enddatum darf nicht vor dem Startdatum liegen.');
       return;
+    }
+
+    if (pastDateInfo?.isFarInPast) {
+      const rangeText = pastDateInfo.endDE !== pastDateInfo.startDE
+        ? `${pastDateInfo.startDE} bis ${pastDateInfo.endDE}`
+        : pastDateInfo.startDE;
+      const confirmedPast = window.confirm(
+        `ACHTUNG: Der gewählte Zeitraum (${rangeText}) liegt vor ${pastDateInfo.daysInPast} Tagen in der Vergangenheit!\n\nHaben Sie sich eventuell im Jahr vertippt (z. B. ${formData.startDate.split('-')[0]} statt ${pastDateInfo.suggestedYear})?\n\nWirklich für diesen vergangenen Zeitraum absenden?`
+      );
+      if (!confirmedPast) return;
     }
 
     // Build dates array
@@ -609,6 +665,50 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
     >
       <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 20, maxWidth: 420, margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
 
+        {!isAdmin && currentUser && (
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            padding: '10px 12px',
+            borderRadius: 12,
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            color: '#1e3a8a',
+            fontSize: '0.82rem'
+          }}>
+            <div style={{ lineHeight: 1.3 }}>
+              <span style={{ display: 'block', fontSize: '0.7rem', color: '#475569', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                {isWishMode ? 'Urlaubswunsch wird eingetragen für' : 'Antrag wird eingereicht für'}
+              </span>
+              <strong style={{ fontSize: '0.92rem', color: '#0f172a' }}>{currentUser.name}</strong>
+            </div>
+            {onLogout && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onLogout();
+                }}
+                style={{
+                  padding: '5px 9px',
+                  borderRadius: 8,
+                  border: '1px solid #fca5a5',
+                  background: '#fef2f2',
+                  color: '#b91c1c',
+                  fontSize: '0.74rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                Nicht Sie? Abmelden
+              </button>
+            )}
+          </div>
+        )}
+
         {!isSekretariat && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', background: '#e2e8f0', padding: '3px', borderRadius: 12, gap: 4 }}>
@@ -737,6 +837,58 @@ const AbsenceModal = ({ isOpen, onClose, onSave, onSaveWish, onSubmitRequest, em
             boxSizing: 'border-box'
           }}>
             ⚠️ <strong>Ungültiger Zeitraum:</strong> Das Enddatum darf nicht vor dem Startdatum liegen.
+          </div>
+        )}
+
+        {pastDateInfo && !(formData.startDate && formData.endDate && formData.endDate < formData.startDate) && (
+          <div style={{
+            padding: '10px 12px',
+            borderRadius: 12,
+            background: pastDateInfo.isFarInPast ? '#fef2f2' : '#fffbeb',
+            border: pastDateInfo.isFarInPast ? '1.5px solid #f87171' : '1px solid #fcd34d',
+            color: pastDateInfo.isFarInPast ? '#991b1b' : '#92400e',
+            fontSize: '0.8rem',
+            lineHeight: 1.45,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            boxSizing: 'border-box'
+          }}>
+            <div>
+              {pastDateInfo.isFarInPast ? (
+                <>
+                  ⚠️ <strong>Achtung – Datum liegt weit in der Vergangenheit (vor {pastDateInfo.daysInPast} Tagen)!</strong>{' '}
+                  Haben Sie sich eventuell im Jahr vertippt?
+                </>
+              ) : (
+                <>
+                  ℹ️ <strong>Hinweis:</strong> Der gewählte Beginn ({pastDateInfo.startDE}) liegt in der Vergangenheit.
+                </>
+              )}
+            </div>
+            {pastDateInfo.isFarInPast && pastDateInfo.suggestedStart && (
+              <button
+                type="button"
+                onClick={() => setFormData(prev => ({
+                  ...prev,
+                  startDate: pastDateInfo.suggestedStart,
+                  endDate: pastDateInfo.suggestedEnd || pastDateInfo.suggestedStart
+                }))}
+                style={{
+                  alignSelf: 'flex-start',
+                  padding: '6px 11px',
+                  borderRadius: 8,
+                  border: 'none',
+                  background: '#dc2626',
+                  color: 'white',
+                  fontWeight: 700,
+                  fontSize: '0.78rem',
+                  cursor: 'pointer'
+                }}
+              >
+                Auf {pastDateInfo.suggestedYear} ändern ({pastDateInfo.suggestedRangeDE})
+              </button>
+            )}
           </div>
         )}
 
